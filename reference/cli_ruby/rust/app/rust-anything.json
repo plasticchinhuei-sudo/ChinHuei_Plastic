@@ -1,0 +1,13 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "mn_door_cli",
+  "commands": [
+    "cad-extract",
+    "cnc-group",
+    "dedupe-shapes",
+    "dedupe-templates",
+    "frame-boxes",
+    "parametrize"
+  ],
+  "units": []
+}

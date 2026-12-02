@@ -1,0 +1,10 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "mn_door_cli",
+  "run": [
+    "ruby",
+    "mn_door_cli.rb"
+  ],
+  "timeout_secs": 30,
+  "float_tolerance": 1e-6
+}

@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MN_Door — Hệ Cửa Composite &amp; Preview CAD</title>
+  <link rel="stylesheet" href="css/door_studio.css">
+</head>
+<body>
+  <div id="app" class="app-shell mn-gpu">
+    <!-- CỘT TRÁI 25%: MẪU CÁNH COMPOSITE -->
+    <aside class="pane pane-left">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span class="dot-accent"></span>
+          <span>Mẫu Cửa Composite</span>
+        </div>
+        <span id="templateCount" class="badge-count">0 mẫu</span>
+      </div>
+
+      <div class="left-actions" style="grid-template-columns: repeat(6, 1fr);">
+        <button id="btnNewTpl" type="button" class="btn btn-sm" style="grid-column: span 2;" title="Tạo mẫu cửa Composite mới">+ Mới</button>
+        <button id="btnImportSU" type="button" class="btn btn-sm" style="grid-column: span 2;" title="Lấy cánh đang chọn trong SketchUp">Từ SU</button>
+        <button id="btnSaveTpl" type="button" class="btn btn-sm btn-primary" style="grid-column: span 2;" title="Lưu mẫu hiện tại">Lưu mẫu</button>
+        <button id="btnScanSKP" type="button" class="btn btn-sm" style="grid-column: span 3;" title="Quét thư mục chứa các file .skp cánh cửa">Quét SKP</button>
+        <button id="btnImportCAD" type="button" class="btn btn-sm" style="grid-column: span 3;" title="Nhập file AutoCAD (.dwg / .dxf) phân tích thành mẫu cánh">Nhập CAD</button>
+      </div>
+
+      <div class="search-wrap">
+        <input id="tplSearch" type="text" class="input-sm" placeholder="Tìm mẫu cửa Composite...">
+      </div>
+
+      <div id="templateList" class="template-list"></div>
+    </aside>
+
+    <!-- CỘT GIỮA 50%: PREVIEW (TRÊN) + MÔ PHỎNG MẶT CẮT KHUNG COMPOSITE (DƯỚI) -->
+    <main class="pane pane-center">
+      <!-- Toolbar công cụ chuẩn MN_Design -->
+      <div class="cad-toolbar">
+        <div class="tool-group" role="toolbar" aria-label="Công cụ vẽ Preview">
+          <button type="button" class="tool-btn active" data-tool="select" title="Select (Phím Space) — Quét Trái→Phải: bao trọn | Phải→Trái: chạm-chọn">
+            <span class="tool-badge">Space</span>
+            <svg viewBox="0 0 24 24"><path d="M5 3l14 9-6 1.8L10 20z" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="line" title="Vẽ Line (L)">
+            <span class="tool-badge">L</span>
+            <svg viewBox="0 0 24 24"><path d="M4 19L19 4l1.5 1.5L5.5 20.5z" fill="currentColor"/><circle cx="5" cy="19" r="2" fill="currentColor"/><circle cx="19" cy="5" r="2" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="rect" title="Vẽ Hình Chữ Nhật (R)">
+            <span class="tool-badge">R</span>
+            <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="circle" title="Vẽ Hình Tròn (C)">
+            <span class="tool-badge">C</span>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="arc" title="Vẽ Cung Tròn 2 điểm + độ võng (A)">
+            <span class="tool-badge">A</span>
+            <svg viewBox="0 0 24 24"><path d="M4 17a8.5 8.5 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="4" cy="17" r="1.8" fill="currentColor"/><circle cx="20" cy="17" r="1.8" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="point" title="Tạo Điểm Tham Chiếu / Ghim Biến (P)">
+            <span class="tool-badge">P</span>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="currentColor"/><line x1="12" y1="3" x2="12" y2="7" stroke="currentColor" stroke-width="2"/><line x1="12" y1="17" x2="12" y2="21" stroke="currentColor" stroke-width="2"/><line x1="3" y1="12" x2="7" y2="12" stroke="currentColor" stroke-width="2"/><line x1="17" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="2"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="move" title="Di chuyển / Ctrl+Click để Copy (M)">
+            <span class="tool-badge">M</span>
+            <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3m3-3l3 3M12 22l-3-3m3 3l3-3M2 12l3-3m-3 3l3 3M22 12l-3-3m3 3l-3 3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="tape" title="Thước đo Tape Measure &amp; đường gióng (T)">
+            <span class="tool-badge">T</span>
+            <svg viewBox="0 0 24 24"><path d="M3 16l13-13 5 5L8 21H3v-5zm4 2h1.2l9.5-9.5-2.2-2.2L6 15.8V18z" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="offset" title="Offset nét đã chọn vào trong / ra ngoài (F)">
+            <span class="tool-badge">F</span>
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1" fill="none" stroke="currentColor" stroke-width="2"/><rect x="7" y="8" width="10" height="8" rx="0.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 1.5"/></svg>
+          </button>
+        </div>
+
+        <div class="tool-group tool-group-right">
+          <button id="btnFlipPattern" type="button" class="tool-btn-mini" title="Đảo mặt hoa văn sang Cạnh Khóa (lật ngang X, ghim hoa văn cố định khi đổi rộng cánh)">⇄ Đảo mặt</button>
+          <button id="btnToggleTags" type="button" class="tool-btn-mini" title="Bật/Tắt nhãn Tag công việc trên nét">👁 Tag</button>
+          <button id="btnSnap" type="button" class="tool-btn-mini active" title="Bật/Tắt bắt điểm (Snap)">Snap</button>
+          <button id="btnUndo" type="button" class="tool-btn-mini" title="Hoàn tác (Ctrl+Z)">↶</button>
+          <button id="btnRedo" type="button" class="tool-btn-mini" title="Làm lại (Ctrl+Y)">↷</button>
+          <button id="btnClearGuides" type="button" class="tool-btn-mini" title="Xóa tất cả đường gióng">Xóa thước</button>
+          <button id="btnFit" type="button" class="tool-btn-mini" title="Thu phóng vừa khung (Z)">Fit</button>
+          <button id="btnDeleteShape" type="button" class="tool-btn-mini danger" title="Xóa đối tượng đang chọn (Delete)">Xóa</button>
+        </div>
+      </div>
+
+      <div id="toolGuideText" class="tool-guide-bar">
+        Chế độ <strong>Select</strong>: Quét Trái→Phải (<strong>Window</strong> xanh dương: bao trọn) | Phải→Trái (<strong>Crossing</strong> xanh lá: chạm-chọn). Phím <strong>Space</strong> luôn về Select.
+      </div>
+
+      <!-- Khung Preview chính (62% chiều cao giữa) -->
+      <div id="canvasWrap" class="canvas-wrap">
+        <div id="lineFormulaBar" class="line-formula-bar" style="display:none;">
+          <div class="fxy-head">
+            <span id="formulaTargetName" class="fxy-badge">ĐIỂM</span>
+            <button id="btnFormulaAllSeg" type="button" class="fxy-mode-btn" style="display:none;" title="Chuyển sang xem đủ 2 đầu đoạn thẳng">⇄ 2 điểm</button>
+          </div>
+
+          <div id="fxyGrid" class="fxy-grid">
+            <div id="fxyCol1" class="fxy-col">
+              <div id="fxyCol1Title" class="fxy-col-title">Tọa độ điểm</div>
+              <div class="fxy-pair">
+                <label id="fxyFieldX1" class="fxy-field">
+                  <span id="fxyLblX1" class="fxy-axis">X</span>
+                  <div class="fxy-input-wrap">
+                    <input id="fxyInputX1" type="text" class="fxy-input" data-fxy-key="x1" autocomplete="off" spellcheck="false" placeholder="Công thức X">
+                    <span id="fxyEvalX1" class="fxy-eval"></span>
+                  </div>
+                </label>
+                <label id="fxyFieldY1" class="fxy-field">
+                  <span id="fxyLblY1" class="fxy-axis">Y</span>
+                  <div class="fxy-input-wrap">
+                    <input id="fxyInputY1" type="text" class="fxy-input" data-fxy-key="y1" autocomplete="off" spellcheck="false" placeholder="Công thức Y">
+                    <span id="fxyEvalY1" class="fxy-eval"></span>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div id="fxyCol2" class="fxy-col" style="display:none;">
+              <div id="fxyCol2Title" class="fxy-col-title">Điểm phải</div>
+              <div class="fxy-pair">
+                <label id="fxyFieldX2" class="fxy-field">
+                  <span id="fxyLblX2" class="fxy-axis">X</span>
+                  <div class="fxy-input-wrap">
+                    <input id="fxyInputX2" type="text" class="fxy-input" data-fxy-key="x2" autocomplete="off" spellcheck="false" placeholder="Công thức X">
+                    <span id="fxyEvalX2" class="fxy-eval"></span>
+                  </div>
+                </label>
+                <label id="fxyFieldY2" class="fxy-field">
+                  <span id="fxyLblY2" class="fxy-axis">Y</span>
+                  <div class="fxy-input-wrap">
+                    <input id="fxyInputY2" type="text" class="fxy-input" data-fxy-key="y2" autocomplete="off" spellcheck="false" placeholder="Công thức Y">
+                    <span id="fxyEvalY2" class="fxy-eval"></span>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div id="fxyColBulge" class="fxy-col fxy-col-bulge" style="display:none;">
+              <div class="fxy-col-title">Độ võng</div>
+              <div class="fxy-pair">
+                <label class="fxy-field">
+                  <span class="fxy-axis">V</span>
+                  <div class="fxy-input-wrap">
+                    <input id="fxyInputBulge" type="text" class="fxy-input" data-fxy-key="bulge" autocomplete="off" spellcheck="false" placeholder="Độ võng">
+                    <span id="fxyEvalBulge" class="fxy-eval"></span>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="fxy-actions">
+            <button id="btnFormulaApply" type="button" class="btn-formula-apply" title="Áp dụng công thức (Enter)">Áp dụng</button>
+            <button id="btnFormulaClose" type="button" class="btn-formula-close" title="Đóng">×</button>
+          </div>
+        </div>
+
+        <canvas id="doorCanvas"></canvas>
+        <div id="previewStatus" class="preview-view-badge">View Top | X+ → | Y+ ↑ | Zoom: 100%</div>
+      </div>
+
+      <div class="cad-statusbar">
+        <div class="status-left">
+          <span id="coordReadout">X: 0.0 | Y: 0.0 mm</span>
+          <span class="sep">|</span>
+          <span id="selReadout">Chọn: 0</span>
+        </div>
+        <div class="vcb-wrap">
+          <label for="vcbInput">Kích thước / Công thức:</label>
+          <input id="vcbInput" type="text" class="vcb-input" placeholder="VD: 150 hoặc 300,500" autocomplete="off">
+        </div>
+      </div>
+
+      <!-- KHU VỰC MÔ PHỎNG MẶT CẮT KHUNG CỬA COMPOSITE BÊN DƯỚI PREVIEW -->
+      <section class="section-sim-panel">
+        <div class="section-sim-header">
+          <span class="section-sim-title">Mô Phỏng Mặt Cắt Khung Cửa Composite</span>
+          <span id="compositeCalcReadout" class="section-calc-pill">Ô chờ: 990 × 2195 | Cánh: 906 × 2150 × 42 mm</span>
+        </div>
+        <div class="section-sim-grid">
+          <div class="section-box">
+            <div class="section-box-label">Mặt Cắt Ngang (Khung Bao &amp; Nẹp Chỉ)</div>
+            <canvas id="horizSectionCanvas"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- CỘT PHẢI 25%: THÔNG SỐ COMPOSITE + BẢNG BIẾN + CÔNG VIỆC CNC -->
+    <aside class="pane pane-right">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span class="dot-accent"></span>
+          <span>Thông Số Cửa Composite</span>
+        </div>
+      </div>
+
+      <!-- PHẦN TRÊN: HỆ ACCORDION 6 TAB (MỞ 1 TAB CÙNG LÚC) -->
+      <div class="params-scroll acc-stack">
+        <!-- Tab 1: Thông Số Chung (Tên Cửa + Rộng | Dài | Dày) -->
+        <section class="acc-item is-open" data-acc="dims">
+          <button type="button" class="acc-header" data-acc-toggle="dims">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Thông Số Chung</span>
+            <span id="accSumDims" class="acc-summary">906×2150×42</span>
+          </button>
+          <div class="acc-body">
+            <label class="field">
+              <span>Tên Cửa</span>
+              <input id="paramName" type="text" value="Cánh Composite Phẳng">
+            </label>
+            <div class="grid-3" style="margin-top:6px;">
+              <label class="field">
+                <span>Rộng (w)</span>
+                <input id="paramWidth" type="number" min="100" max="3000" step="1" value="906">
+              </label>
+              <label class="field">
+                <span>Dài (h)</span>
+                <input id="paramHeight" type="number" min="100" max="3000" step="1" value="2150">
+              </label>
+              <label class="field">
+                <span>Dày (t)</span>
+                <input id="paramThickness" type="number" min="0" max="100" step="0.5" value="42">
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Khung Cửa Composite -->
+        <section class="acc-item" data-acc="frame">
+          <button type="button" class="acc-header" data-acc-toggle="frame">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Khung Cửa Composite (0 = Tắt)</span>
+            <span id="accSumFrame" class="acc-summary">KB 100 · DK 42</span>
+          </button>
+          <div class="acc-body">
+            <div class="grid-3">
+              <label class="field">
+                <span>Khung bao (kb)</span>
+                <input id="paramFrameDepth" type="number" min="0" max="400" step="1" value="100">
+              </label>
+              <label class="field">
+                <span>Dày khuôn (dk)</span>
+                <input id="paramFrameWidth" type="number" min="0" max="150" step="1" value="42">
+              </label>
+              <label class="field">
+                <span>Nẹp chỉ (nc)</span>
+                <input id="paramCasingWidth" type="number" min="0" max="150" step="1" value="60">
+              </label>
+            </div>
+            <div class="grid-2" style="margin-top:5px;">
+              <label class="field">
+                <span>Hèm cửa (hc)</span>
+                <input id="paramRebateDepth" type="number" min="0" max="50" step="0.5" value="15">
+              </label>
+              <label class="field">
+                <span>Khe hở (kh)</span>
+                <input id="paramGap" type="number" min="0" max="30" step="0.5" value="3">
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Thuộc Tính Cánh & Công Thức -->
+        <section class="acc-item" data-acc="props">
+          <button type="button" class="acc-header" data-acc-toggle="props">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Thuộc Tính Cánh</span>
+            <span id="accSumProps" class="acc-summary">0 biến</span>
+          </button>
+          <div class="acc-body">
+            <div class="vars-header-row">
+              <span class="card-label" style="margin:0;">Biến &amp; Công Thức</span>
+              <div style="display:flex;gap:4px;">
+                <button id="btnToggleFormulaMode" type="button" class="btn-mini-add" title="Hiện/Ẩn mã biến &amp; công thức">fx</button>
+                <button id="btnAddVar" type="button" class="btn-mini-add">+ Biến</button>
+              </div>
+            </div>
+            <div id="sysVarChips" class="sys-var-chips" style="display:none;" title="Click để chèn biến hệ thống vào thanh công thức"></div>
+            <div id="customVarList" class="custom-var-list"></div>
+            <div id="ifHintBox" class="if-hint" style="display:none;">Công thức: <code>tp</code>, <code>w-2*tp</code>, <code>IF(w&gt;800,120,80)</code></div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Guides (Đường gióng & Snap) -->
+        <section class="acc-item" data-acc="guides">
+          <button type="button" class="acc-header" data-acc-toggle="guides">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Guides</span>
+            <span id="accSumGuides" class="acc-summary">0 đường</span>
+          </button>
+          <div class="acc-body">
+            <div class="guides-toolbar">
+              <label class="guides-chk">
+                <input id="chkShowAllGuides" type="checkbox">
+                <span>Hiện tất cả</span>
+              </label>
+              <div class="guides-actions">
+                <button id="btnAddVLine" type="button" class="btn-mini-add" title="Thêm đường gióng dọc (X)">+ VLine</button>
+                <button id="btnAddHLine" type="button" class="btn-mini-add" title="Thêm đường gióng ngang (Y)">+ HLine</button>
+              </div>
+            </div>
+            <div class="guides-col-head">
+              <span>Tên</span>
+              <span>Công thức / Tọa độ (mm)</span>
+              <span></span>
+            </div>
+            <div id="guidesList" class="guides-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Line Vẽ -->
+        <section class="acc-item" data-acc="lines">
+          <button type="button" class="acc-header" data-acc-toggle="lines">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Line Vẽ</span>
+            <span id="accSumLines" class="acc-summary">0 nét</span>
+          </button>
+          <div class="acc-body">
+            <div class="lines-toolbar">
+              <label class="guides-chk">
+                <input id="chkShowAllLines" type="checkbox" checked>
+                <span>Hiện tất cả</span>
+              </label>
+            </div>
+            <div class="lines-col-head">
+              <span>Tên</span>
+              <span>Kiểu</span>
+              <span></span>
+            </div>
+            <div id="linesList" class="lines-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 6: Công Việc CNC -->
+        <section class="acc-item" data-acc="jobs">
+          <button type="button" class="acc-header" data-acc-toggle="jobs">
+            <span class="acc-arrow">▶</span>
+            <span class="acc-title">Công Việc CNC</span>
+            <span id="accSumJobs" class="acc-summary">0 việc</span>
+          </button>
+          <div class="acc-body">
+            <div class="jobs-header-inline">
+              <span class="jobs-tip">Chọn nét trên Preview → nhấn <b>Enter</b> để gán</span>
+              <span id="jobSelectionBadge" class="badge-sel">Đang chọn: 0</span>
+            </div>
+            <div id="activeJobList" class="job-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- GHIM ĐỘC LẬP NÚT VẼ CÁNH Ở ĐÁY CỘT PHẢI -->
+      <div class="panel-apply-footer">
+        <button id="btnApply3D" type="button" class="btn btn-primary">Vẽ Cánh</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Modal gán công việc CNC khi nhấn Enter -->
+  <div id="jobAssignModal" class="mn-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="jobAssignModalTitle" hidden>
+    <div class="mn-modal-box">
+      <div class="mn-modal-header">
+        <div>
+          <div id="jobAssignModalTitle" class="mn-modal-title">Gán Công Việc CNC</div>
+          <div class="mn-modal-sub">Áp dụng cho <b id="modalSelCount">0 nét</b> đang chọn</div>
+        </div>
+        <button id="btnModalClose" type="button" class="mn-modal-close" title="Đóng (Esc)">×</button>
+      </div>
+
+      <div class="mn-modal-body">
+        <div class="mn-modal-grid">
+          <label class="mn-modal-field">
+            <span>Tên dao</span>
+            <input id="modalJobTool" list="cncToolOptions" class="input-sm" placeholder="VD: T1, D5, Vbit" autocomplete="off">
+          </label>
+          <label class="mn-modal-field">
+            <span>Công việc</span>
+            <select id="modalJobType" class="input-sm">
+              <option value="center">Chạy Giữa Tâm</option>
+              <option value="inside">Cắt Trong</option>
+              <option value="pocket">Phay Nền</option>
+            </select>
+          </label>
+          <label class="mn-modal-field">
+            <span>Độ sâu (mm)</span>
+            <input id="modalJobDepth" type="number" step="0.5" min="0" class="input-sm input-z" placeholder="0 = Tắt" value="3">
+          </label>
+        </div>
+
+        <div class="mn-layer-preview-row">
+          <span class="mn-layer-preview-label">Layer tự sinh (MN_Design):</span>
+          <code id="modalLayerPreview" class="mn-layer-preview-code">MN_Door_line_T1S3</code>
+        </div>
+      </div>
+
+      <div class="mn-modal-footer">
+        <button id="btnModalUnassign" type="button" class="btn btn-sm btn-danger-outline" title="Bỏ gán công việc cho nét đang chọn">Bỏ gán nét</button>
+        <div class="mn-modal-footer-right">
+          <button id="btnModalCancel" type="button" class="btn btn-sm">Hủy</button>
+          <button id="btnModalConfirm" type="button" class="btn btn-sm btn-primary">Xác nhận (Enter)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <datalist id="cncToolOptions">
+    <option value="T1"></option>
+    <option value="D3"></option>
+    <option value="D4"></option>
+    <option value="D5"></option>
+    <option value="D6"></option>
+    <option value="D8"></option>
+    <option value="D10"></option>
+    <option value="D12"></option>
+    <option value="Vbit"></option>
+    <option value="D0"></option>
+  </datalist>
+  <datalist id="cncLayerOptions"></datalist>
+  <div id="toast" class="toast" aria-live="polite"></div>
+
+  <script src="js/door_studio.js"></script>
+</body>
+</html>

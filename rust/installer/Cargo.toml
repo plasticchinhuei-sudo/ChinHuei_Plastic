@@ -1,0 +1,24 @@
+[package]
+name = "mn-door-installer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "MN_Door_Setup"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+mslnk = "0.1"
+winreg = "0.56"
+
+[target.'cfg(windows)'.build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+winres = "0.1"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace]

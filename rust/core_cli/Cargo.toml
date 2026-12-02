@@ -1,0 +1,19 @@
+[package]
+name = "core_cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "mn-door-core-cli"
+path = "src/main.rs"
+
+[dependencies]
+mn-builder-export = { path = "../mn-builder-export" }
+mn-converter = { path = "../mn-converter" }
+mn-door-model = { path = "../mn-door-model" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

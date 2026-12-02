@@ -1,0 +1,15 @@
+[package]
+name = "mn-nesting-engine"
+version = "0.2.0"
+edition = "2021"
+publish = false
+autobins = false
+
+[lib]
+name = "mn_nesting_engine"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rayon = "1.10"

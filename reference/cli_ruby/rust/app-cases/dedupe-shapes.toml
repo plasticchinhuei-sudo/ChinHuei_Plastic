@@ -1,0 +1,4 @@
+bin.name = "mn_door_cli"
+args = ["dedupe-shapes"]
+status.code = 0
+fs.sandbox = true

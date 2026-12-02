@@ -1,0 +1,397 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
+
+mod canvas_2d;
+mod fonts;
+mod job_modal;
+mod nesting_gcode_tab;
+mod panels;
+mod section_canvas;
+mod settings_tab;
+mod state;
+mod top_tabs;
+
+use crate::fonts::{
+    COLOR_BG, COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_PANEL,
+    find_available_vn_font, install_fonts_and_style,
+};
+use crate::job_modal::show_job_assign_modal;
+use crate::nesting_gcode_tab::{NestingGcodeState, NestingSubTab, draw_nesting_gcode_tab};
+use crate::panels::{draw_left_panel, draw_right_panel};
+use crate::section_canvas::draw_composite_section_panel;
+use crate::settings_tab::{SettingsTabState, draw_settings_tab};
+use crate::state::{AppTab, StudioState};
+use crate::top_tabs::{draw_empty_tab_view, draw_top_tab_bar};
+use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, Vec2};
+use mn_builder_export::{
+    build_door_geometry,
+    export_dxf_obj::{export_cnc_dxf, export_door_obj},
+};
+use mn_converter::{import_dxf_text_to_templates, parametrize_template};
+use mn_door_model::{apply_formulas_to_template, default_templates, load_bundled_library};
+use mn_formula_rs::port::eval_formula_map;
+use mn_gcode_engine::load_mn_door_settings;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const ICON_PNG: &[u8] = include_bytes!("../../../reference/original/mn_door/icon/door_manager.png");
+
+struct MnDoorApp {
+    state: StudioState,
+    nesting: NestingGcodeState,
+    settings: SettingsTabState,
+}
+
+impl MnDoorApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_fonts_and_style(&cc.egui_ctx);
+        let (loaded_settings, active_idx, note) = load_mn_door_settings();
+        Self {
+            state: StudioState::load_initial(),
+            nesting: NestingGcodeState::from_loaded(
+                loaded_settings.cnc_profiles,
+                active_idx,
+                note.clone(),
+            ),
+            settings: SettingsTabState::new(loaded_settings.label_settings, note),
+        }
+    }
+}
+
+impl eframe::App for MnDoorApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        egui::Panel::top("top_app_tabs_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(COLOR_BG)
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .exact_size(48.0)
+            .show(ui, |ui| {
+                draw_top_tab_bar(ui, &mut self.state);
+            });
+
+        let status_resp = egui::Panel::bottom("app_status_guide_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(244, 246, 249))
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .exact_size(26.0)
+            .show(ui, |ui| {
+                draw_bottom_status_bar(ui, &self.state, &self.nesting);
+            })
+            .response;
+        ui.painter().hline(
+            status_resp.rect.x_range(),
+            status_resp.rect.top(),
+            Stroke::new(1.0, COLOR_LINE),
+        );
+
+        match self.state.active_tab {
+            AppTab::Production => {
+                let avail_w = ctx.content_rect().width();
+                let left_w = (avail_w * 0.24).clamp(260.0, 350.0);
+                let right_w = (avail_w * 0.25).clamp(285.0, 410.0);
+
+                let side_frame = egui::Frame::new()
+                    .fill(COLOR_PANEL)
+                    .stroke(Stroke::new(1.0, COLOR_LINE))
+                    .inner_margin(egui::Margin::same(0));
+
+                egui::Panel::left("left_templates_pane")
+                    .frame(side_frame)
+                    .resizable(true)
+                    .default_size(left_w)
+                    .min_size(245.0)
+                    .max_size(400.0)
+                    .show(ui, |ui| {
+                        draw_left_panel(ui, &mut self.state);
+                    });
+
+                let mut add_door_to_nesting = false;
+                egui::Panel::right("right_params_pane")
+                    .frame(side_frame)
+                    .resizable(true)
+                    .default_size(right_w)
+                    .min_size(275.0)
+                    .max_size(450.0)
+                    .show(ui, |ui| {
+                        add_door_to_nesting = draw_right_panel(ui, &mut self.state);
+                    });
+                if add_door_to_nesting {
+                    self.nesting.add_door_from_studio(&mut self.state);
+                }
+
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(233, 238, 244))
+                            .inner_margin(egui::Margin::same(0)),
+                    )
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        canvas_2d::draw_cad_toolbar(ui, &mut self.state);
+
+                        let box_avail_h = ui.available_height();
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 7,
+                                right: 7,
+                                top: 6,
+                                bottom: 10,
+                            })
+                            .show(ui, |ui| {
+                                let content_h = (box_avail_h - 16.0 - 2.0).max(290.0);
+                                egui::Frame::new()
+                                    .fill(COLOR_PANEL)
+                                    .stroke(Stroke::new(1.0, COLOR_LINE_DARK))
+                                    .corner_radius(6)
+                                    .inner_margin(egui::Margin::same(1))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.set_min_height(content_h);
+                                        ui.set_max_height(content_h);
+                                        canvas_2d::draw_cad_canvas_and_vcb(ui, &mut self.state);
+                                        draw_composite_section_panel(
+                                            ui,
+                                            &self.state.working.params,
+                                        );
+                                    });
+                            });
+                    });
+
+                show_job_assign_modal(&ctx, &mut self.state);
+            }
+            AppTab::NestingGcode => {
+                draw_nesting_gcode_tab(ui, &mut self.state, &mut self.nesting);
+            }
+            AppTab::Settings => {
+                draw_settings_tab(ui, &mut self.state, &mut self.nesting, &mut self.settings);
+            }
+            other_tab => {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(COLOR_BG)
+                            .inner_margin(egui::Margin::same(0)),
+                    )
+                    .show(ui, |ui| {
+                        draw_empty_tab_view(ui, other_tab);
+                    });
+            }
+        }
+
+        if let Some((msg, is_err)) = self.state.active_toast().map(|(m, e)| (m.to_string(), e)) {
+            egui::Area::new(egui::Id::unique("toast_area"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -42.0))
+                .show(&ctx, |ui| {
+                    let bg = if is_err {
+                        COLOR_DANGER
+                    } else {
+                        Color32::from_rgb(30, 41, 59)
+                    };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(msg).color(Color32::WHITE).size(12.0));
+                        });
+                });
+        }
+    }
+}
+
+fn status_bar_guide_text(state: &StudioState, nesting: &NestingGcodeState) -> String {
+    match state.active_tab {
+        AppTab::Production => format!(
+            "{} | Snap: {} | Tag: {}",
+            state.tool.guide_text(),
+            if state.snap_enabled { "BẬT" } else { "TẮT" },
+            if state.show_tags { "BẬT" } else { "TẮT" },
+        ),
+        AppTab::NestingGcode => {
+            if nesting.running {
+                format!(
+                    "Nesting: {} | Nhấn 'Dừng' ở cột trái để hủy.",
+                    nesting.progress.message
+                )
+            } else {
+                match nesting.sub_tab {
+                    NestingSubTab::Diagram => {
+                        "Sơ Đồ Nesting | Lăn chuột: Zoom | Kéo chuột: Pan | Chọn tấm ván trên thanh trên | Bấm 'Preview Đường Dao' để mô phỏng & cài đặt dao".into()
+                    }
+                    NestingSubTab::Preview => {
+                        "Preview Đường Dao | Kéo thanh tiến trình hoặc bấm Phát để mô phỏng | Chỉnh thông số công việc ở bảng dưới | Bấm '▼ Ẩn' để thu gọn bảng cài đặt dao".into()
+                    }
+                }
+            }
+        }
+        AppTab::Settings => {
+            "Cài Đặt CNC & Tem Nhãn | Chọn máy CNC bên trái | Chỉnh Dao cụ, Header & Footer hoặc Tem Nhãn | Bấm 'Lưu' để đồng bộ Public SSOT".into()
+        }
+        AppTab::OrderInfo => {
+            "Thông Tin Đơn Hàng | Chuyển sang Tab 'Sản xuất' để thiết kế cánh cửa và bấm 'Thêm Cánh' đưa vào Nesting & Gcode".into()
+        }
+    }
+}
+
+fn draw_bottom_status_bar(
+    ui: &mut egui::Ui,
+    state: &StudioState,
+    nesting: &NestingGcodeState,
+) {
+    let bar_w = ui.available_width().max(240.0);
+    ui.set_min_width(bar_w);
+    ui.set_max_width(bar_w);
+    ui.horizontal(|ui| {
+        let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(15.0, 15.0), Sense::hover());
+        let p = ui.painter();
+        p.circle_stroke(icon_rect.center(), 6.5, Stroke::new(1.1, COLOR_MUTED));
+        p.text(
+            icon_rect.center(),
+            Align2::CENTER_CENTER,
+            "i",
+            FontId::proportional(10.0),
+            COLOR_MUTED,
+        );
+
+        let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+        ui.painter().vline(
+            sep_rect.center().x,
+            sep_rect.y_range(),
+            Stroke::new(1.0, COLOR_LINE),
+        );
+
+        let badge_txt = format!("Nesting: {} cánh", nesting.total_queue_pieces());
+        let badge_galley =
+            ui.painter()
+                .layout_no_wrap(badge_txt.clone(), FontId::proportional(11.0), COLOR_MUTED);
+        let badge_w = badge_galley.size().x + 14.0;
+        let text_max_w = (ui.available_width() - badge_w - 8.0).max(80.0);
+        let guide = status_bar_guide_text(state, nesting);
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_max_w, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(text_max_w);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&guide).size(11.5).color(COLOR_INK))
+                        .truncate(),
+                )
+                .on_hover_text(&guide);
+            },
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(badge_txt).size(11.0).color(COLOR_MUTED));
+        });
+    });
+}
+
+fn load_window_icon() -> Option<Arc<egui::IconData>> {
+    let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: img.into_raw(),
+        width: w,
+        height: h,
+    }))
+}
+
+fn run_self_check() -> Result<String, String> {
+    let bundled = load_bundled_library()?;
+    if bundled.len() != 134 {
+        return Err(format!(
+            "Expected 134 bundled templates, got {}",
+            bundled.len()
+        ));
+    }
+
+    let mut vars = HashMap::new();
+    vars.insert("w".into(), 906.0);
+    vars.insert("cv".into(), 120.0);
+    let eval_res = eval_formula_map("w - 2*cv", &vars)?;
+    if (eval_res - 666.0).abs() > 1e-6 {
+        return Err(format!("Formula eval mismatch: {eval_res}"));
+    }
+
+    let mut tpl = default_templates()
+        .into_iter()
+        .nth(2)
+        .ok_or_else(|| "Missing built-in template".to_string())?;
+    parametrize_template(&mut tpl);
+    apply_formulas_to_template(&mut tpl);
+
+    let plan = build_door_geometry(&tpl)?;
+    let dxf = export_cnc_dxf(&plan);
+    let obj = export_door_obj(&plan);
+    if !dxf.contains("MN_CanhCua") || !obj.contains("o MN_CanhCua_leaf") {
+        return Err("DXF or OBJ export missing MN_CanhCua".into());
+    }
+    let roundtrip = import_dxf_text_to_templates(&dxf, "SelfCheck", "sc.dxf", "2026-11-21");
+    if roundtrip.is_empty() || (roundtrip[0].params.width - 906.0).abs() > 1.5 {
+        return Err("DXF roundtrip validation failed".into());
+    }
+
+    tpl.params.frame_depth = 0.0;
+    tpl.params.frame_width = 0.0;
+    let plan_no_frame = build_door_geometry(&tpl)?;
+    if plan_no_frame.stats.frame_built {
+        return Err("Value=0 frame disable check failed".into());
+    }
+
+    let font_path = find_available_vn_font().unwrap_or("builtin_only");
+    Ok(format!(
+        "SELF_CHECK_OK\nbundled_templates={}\ncnc_created={}\nfont={font_path}\n",
+        bundled.len(),
+        plan.stats.cnc_created
+    ))
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--self-check") {
+        let out_file = args
+            .windows(2)
+            .find(|w| w[0] == "--self-check-out")
+            .map(|w| w[1].clone());
+        match run_self_check() {
+            Ok(report) => {
+                print!("{report}");
+                if let Some(p) = out_file {
+                    let _ = std::fs::write(p, report.as_bytes());
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("SELF_CHECK_FAIL: {err}");
+                if let Some(p) = out_file {
+                    let _ = std::fs::write(p, format!("SELF_CHECK_FAIL: {err}\n"));
+                }
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1360.0, 820.0])
+        .with_min_inner_size([1024.0, 680.0])
+        .with_title("MN_Door — Hệ Cửa Composite & Preview CAD (100% Pure Rust)");
+    if let Some(ic) = load_window_icon() {
+        viewport = viewport.with_icon(ic);
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "MN_Door",
+        options,
+        Box::new(|cc| Ok(Box::new(MnDoorApp::new(cc)))),
+    )
+}

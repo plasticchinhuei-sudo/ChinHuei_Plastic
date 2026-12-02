@@ -1,0 +1,4 @@
+bin.name = "mn_door_cli"
+args = ["cad-extract"]
+status.code = 0
+fs.sandbox = true

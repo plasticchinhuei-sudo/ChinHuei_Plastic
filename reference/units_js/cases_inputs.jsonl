@@ -1,0 +1,57 @@
+{"fn":"evaluateFormula","args":["w - 2*cv","{\"w\":906,\"cv\":120}"]}
+{"fn":"evaluateFormula","args":["h - cv","{\"h\":2150,\"cv\":120}"]}
+{"fn":"evaluateFormula","args":["IF(w>=900,120,100)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["IF(w<900,120,100)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["IF(w=906;10;20)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["IF(w<>906,10,20)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["IF(w!=900,1,0)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["1,5 + 2,5","{}"]}
+{"fn":"evaluateFormula","args":["IF(w>800, 12,5, 8,5)","{\"w\":906}"]}
+{"fn":"evaluateFormula","args":["-(-5 + +3) * 2 / 4","{}"]}
+{"fn":"evaluateFormula","args":["","{}"]}
+{"fn":"evaluateFormula","args":["   ","{}"]}
+{"fn":"evaluateFormula","args":["w + @1","{\"w\":100}"]}
+{"fn":"evaluateFormula","args":["(((((((((((((((((((((1)))))))))))))))))))))","{}"]}
+{"fn":"evaluateFormula","args":[".","{}"]}
+{"fn":"evaluateFormula","args":["1+","{}"]}
+{"fn":"evaluateFormula","args":["IF+1","{}"]}
+{"fn":"evaluateFormula","args":["IF(1)","{}"]}
+{"fn":"evaluateFormula","args":["IF(1,2)","{}"]}
+{"fn":"evaluateFormula","args":["IF(1,2,3","{}"]}
+{"fn":"evaluateFormula","args":["unknown_x + 1","{}"]}
+{"fn":"evaluateFormula","args":["(1+2","{}"]}
+{"fn":"evaluateFormula","args":["1/0","{}"]}
+{"fn":"evaluateFormula","args":["1 2","{}"]}
+{"fn":"evaluateFormula","args":["w","invalid_json"]}
+{"fn":"stripVnAccents","args":["MN_lấy dao số 1 chạy giữa tâm sâu 5mm"]}
+{"fn":"stripVnAccents","args":["Đảo mặt hoa văn cửa gỗ Cánh Phẳng đ"]}
+{"fn":"stripVnAccents","args":[""]}
+{"fn":"fmtJobDepth","args":[0]}
+{"fn":"fmtJobDepth","args":[-5]}
+{"fn":"fmtJobDepth","args":[3.456]}
+{"fn":"fmtJobDepth","args":[42]}
+{"fn":"fmtJobDepth","args":["abc"]}
+{"fn":"parseToolSpec","args":[""]}
+{"fn":"parseToolSpec","args":["T1"]}
+{"fn":"parseToolSpec","args":["t 02"]}
+{"fn":"parseToolSpec","args":["D5"]}
+{"fn":"parseToolSpec","args":["6mm"]}
+{"fn":"parseToolSpec","args":["MN_lấy dao số 1 T1"]}
+{"fn":"parseToolSpec","args":["Vbit D12.5"]}
+{"fn":"parseToolSpec","args":["Dao Soi Chi"]}
+{"fn":"buildMnDesignLayerName","args":["T1","center",3]}
+{"fn":"buildMnDesignLayerName","args":["D5","inside",42]}
+{"fn":"buildMnDesignLayerName","args":["D6","pocket",0]}
+{"fn":"buildMnDesignLayerName","args":["Vbit D10","center",""]}
+{"fn":"computeArcGeometry","args":[100,200,500,200,80]}
+{"fn":"computeArcGeometry","args":[100,200,500,200,-65.5]}
+{"fn":"computeArcGeometry","args":[100,200,100.001,200,80]}
+{"fn":"computeArcGeometry","args":[100,200,500,200,0]}
+{"fn":"calcBulge","args":[100,200,500,200,300,280]}
+{"fn":"calcBulge","args":[0,0,0,0,10,10]}
+{"fn":"segIntersectsBox","args":[0,0,100,100,20,20,80,80]}
+{"fn":"segIntersectsBox","args":[0,0,10,10,20,20,80,80]}
+{"fn":"segIntersectsBox","args":[50,0,50,100,20,20,80,80]}
+{"fn":"distToSegment","args":[50,30,0,0,100,0]}
+{"fn":"distToSegment","args":[120,0,0,0,100,0]}
+{"fn":"distToSegment","args":[5,5,5,5,5,5]}

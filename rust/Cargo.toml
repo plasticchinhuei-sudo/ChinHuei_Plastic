@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "mn-formula-rs",
+    "mn-door-model",
+    "mn-converter",
+    "mn-builder-export",
+    "mn-nesting-engine",
+    "mn-gcode-engine",
+    "core_cli",
+    "app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Proprietary"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.lints.rust]
+unused_lifetimes = "warn"
+trivial_numeric_casts = "warn"

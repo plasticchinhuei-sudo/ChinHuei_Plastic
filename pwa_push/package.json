@@ -1,0 +1,23 @@
+{
+  "name": "mn-door-pwa-push",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "vapid": "node scripts/gen-vapid.mjs",
+    "db:init:local": "wrangler d1 execute mn-door-push-db --local --file=./schema.sql",
+    "db:init:remote": "wrangler d1 execute mn-door-push-db --remote --file=./schema.sql",
+    "check": "node scripts/self-check.mjs"
+  },
+  "dependencies": {
+    "@block65/webcrypto-web-push": "^1.0.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261123.1",
+    "typescript": "^5.8.0",
+    "wrangler": "^4.16.0"
+  }
+}

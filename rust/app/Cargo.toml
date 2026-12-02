@@ -1,0 +1,29 @@
+[package]
+name = "mn-door-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "MN_Door"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+mn-builder-export = { path = "../mn-builder-export" }
+mn-converter = { path = "../mn-converter" }
+mn-door-model = { path = "../mn-door-model" }
+mn-formula-rs = { path = "../mn-formula-rs" }
+mn-gcode-engine = { path = "../mn-gcode-engine" }
+mn-nesting-engine = { path = "../mn-nesting-engine" }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+winres = "0.1"
+
+[lints]
+workspace = true

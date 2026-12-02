@@ -1,0 +1,22 @@
+# Build outputs & installers (keep locally, distribute via GitHub Releases)
+dist/
+
+# Rust build artifacts
+**/target/
+
+# Node dependencies
+**/node_modules/
+
+# Secrets & local env files
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Temp & OS files
+*.tmp
+*.bak
+*.orig
+*.log
+.DS_Store
+Thumbs.db

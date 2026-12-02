@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mn-door-pwa-push",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-05-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public"
+  },
+  "vars": {
+    "VAPID_SUBJECT": "mailto:admin@example.com"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mn-door-push-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ]
+  // Secrets can dat qua CLI (khong luu trong file nay):
+  //   npx wrangler secret put VAPID_PUBLIC_KEY
+  //   npx wrangler secret put VAPID_PRIVATE_KEY
+  //   npx wrangler secret put API_SECRET
+}

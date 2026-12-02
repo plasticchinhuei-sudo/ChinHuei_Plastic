@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>MN Door — Thông báo PWA</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MN Door">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <img src="/icons/icon-192.png" alt="MN Door" class="hero-icon">
+      <div>
+        <h1>MN Door Push</h1>
+        <p class="subtitle">PWA + Cloudflare Workers + Apple Web Push (VAPID)</p>
+      </div>
+    </header>
+
+    <section id="banner-inapp" class="alert alert-warn hidden">
+      <strong>Đang mở trong trình duyệt nội bộ (Zalo / Facebook / Messenger)</strong>
+      <p>Trình duyệt này không hỗ trợ cài PWA. Hãy bấm biểu tượng <strong>⋯</strong> hoặc mũi tên mở rộng và chọn <strong>Mở bằng Safari</strong>.</p>
+    </section>
+
+    <section id="banner-install" class="alert alert-info hidden">
+      <strong>Cần đưa ra Màn hình chính để bật thông báo iOS</strong>
+      <ol>
+        <li>Bấm nút <strong>Chia sẻ</strong> (ô vuông có mũi tên lên) ở thanh dưới Safari.</li>
+        <li>Chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong>.</li>
+        <li>Thoát Safari và mở lại app từ icon <strong>MN Door</strong> ngoài màn hình chính.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>Cấu hình thiết bị nhận thông báo</h2>
+      <div class="field">
+        <label for="user-id">User ID / Nhóm máy</label>
+        <input id="user-id" type="text" value="default" placeholder="vd: xuong-1 hoặc admin">
+      </div>
+      <div class="field">
+        <label for="device-label">Tên thiết bị (tùy chọn)</label>
+        <input id="device-label" type="text" placeholder="vd: iPhone cua Ky su">
+      </div>
+
+      <div class="actions">
+        <button id="btn-enable" class="btn btn-primary" type="button">Bật thông báo</button>
+        <button id="btn-test" class="btn btn-secondary" type="button" disabled>Test nổ thông báo (trễ 5s)</button>
+        <button id="btn-disable" class="btn btn-danger" type="button" disabled>Tắt / Hủy đăng ký</button>
+      </div>
+      <p class="hint">Mẹo test: Bấm <strong>Test nổ thông báo (trễ 5s)</strong> rồi khóa màn hình iPhone ngay để kiểm tra chuông và banner khóa.</p>
+    </section>
+
+    <section class="card">
+      <h2>Trạng thái chẩn đoán</h2>
+      <dl class="status-grid">
+        <div>
+          <dt>Chế độ</dt>
+          <dd id="stat-mode">Đang kiểm tra...</dd>
+        </div>
+        <div>
+          <dt>Quyền Notification</dt>
+          <dd id="stat-perm">...</dd>
+        </div>
+        <div>
+          <dt>Service Worker</dt>
+          <dd id="stat-sw">...</dd>
+        </div>
+        <div>
+          <dt>Endpoint Push</dt>
+          <dd id="stat-endpoint">Chưa đăng ký</dd>
+        </div>
+      </dl>
+      <pre id="diag-log" class="log-box"></pre>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
