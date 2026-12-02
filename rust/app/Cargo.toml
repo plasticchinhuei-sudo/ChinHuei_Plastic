@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [[bin]]
-name = "MN_Door"
+name = "ChinHuei_Door_Studio"
 path = "src/main.rs"
 
 [dependencies]

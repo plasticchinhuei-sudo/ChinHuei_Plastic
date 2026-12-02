@@ -479,6 +479,7 @@ pub struct StudioState {
     pub formula_bar: FormulaBarState,
     pub job_modal: JobModalState,
     pub toast: Option<(String, bool, Instant)>,
+    pub allow_gcode_export: bool,
     seq: usize,
 }
 
@@ -554,6 +555,7 @@ impl StudioState {
             formula_bar: FormulaBarState::default(),
             job_modal: JobModalState::default(),
             toast: None,
+            allow_gcode_export: true,
             seq: 1000,
         };
         st.ensure_base_guides();
@@ -788,7 +790,7 @@ impl StudioState {
         let tpl = DoorTemplate {
             id: id.clone(),
             name: format!("Mẫu Cánh Mới {}", self.seq),
-            source: Some("MN_Door".into()),
+            source: Some("ChinHuei_Door_Studio".into()),
             updated_at: Some("2026-11-21".into()),
             params: DoorParams::default(),
             variables: Vec::new(),
@@ -1391,7 +1393,7 @@ impl StudioState {
             })
             .collect();
         let stem = if safe_stem.is_empty() {
-            "MN_Door_Export".to_string()
+            "ChinHuei_Door_Export".to_string()
         } else {
             safe_stem
         };

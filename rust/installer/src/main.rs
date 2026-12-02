@@ -14,22 +14,30 @@ use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
 const FONT_BOLD_FAMILY: &str = "mn_bold";
+const FONT_BRAND_FAMILY: &str = "chinhuei_brand";
 
-const COLOR_BG: Color32 = Color32::from_rgb(241, 244, 248);
+const FONT_INTER_REG: &[u8] = include_bytes!("../../app/assets/fonts/Inter-Regular.ttf");
+const FONT_INTER_BOLD: &[u8] = include_bytes!("../../app/assets/fonts/Inter-Bold.ttf");
+const FONT_MONTSERRAT_BOLD: &[u8] = include_bytes!("../../app/assets/fonts/Montserrat-Bold.ttf");
+
+const COLOR_BG: Color32 = Color32::from_rgb(244, 245, 247);
 const COLOR_PANEL: Color32 = Color32::WHITE;
-const COLOR_PANEL_SUB: Color32 = Color32::from_rgb(248, 250, 252);
-const COLOR_INK: Color32 = Color32::from_rgb(17, 24, 39);
-const COLOR_MUTED: Color32 = Color32::from_rgb(100, 116, 139);
-const COLOR_LINE: Color32 = Color32::from_rgb(214, 221, 230);
-const COLOR_LINE_DARK: Color32 = Color32::from_rgb(148, 163, 184);
-const COLOR_PRIMARY: Color32 = Color32::from_rgb(37, 99, 235);
-const COLOR_PRIMARY_HOVER: Color32 = Color32::from_rgb(29, 78, 216);
-const COLOR_PRIMARY_DARK: Color32 = Color32::from_rgb(29, 78, 216);
-const COLOR_PRIMARY_SOFT: Color32 = Color32::from_rgb(239, 246, 255);
-const COLOR_PRIMARY_LIGHT: Color32 = Color32::from_rgb(239, 246, 255);
+const COLOR_PANEL_SUB: Color32 = Color32::from_rgb(248, 248, 248);
+const COLOR_INK: Color32 = Color32::from_rgb(38, 38, 38);
+const COLOR_MUTED: Color32 = Color32::from_rgb(107, 114, 128);
+const COLOR_LINE: Color32 = Color32::from_rgb(225, 225, 225);
+const COLOR_LINE_DARK: Color32 = Color32::from_rgb(184, 189, 196);
+const COLOR_BRAND_RED: Color32 = Color32::from_rgb(225, 0, 9);
+const COLOR_BRAND_RED_DARK: Color32 = Color32::from_rgb(184, 0, 7);
+const COLOR_NAV_BG: Color32 = Color32::from_rgb(74, 79, 84);
+const COLOR_PRIMARY: Color32 = Color32::from_rgb(51, 68, 156);
+const COLOR_PRIMARY_HOVER: Color32 = Color32::from_rgb(38, 51, 122);
+const COLOR_PRIMARY_DARK: Color32 = Color32::from_rgb(38, 51, 122);
+const COLOR_PRIMARY_SOFT: Color32 = Color32::from_rgb(238, 241, 250);
+const COLOR_PRIMARY_LIGHT: Color32 = Color32::from_rgb(238, 241, 250);
 const COLOR_GOOD: Color32 = Color32::from_rgb(22, 163, 74);
 const COLOR_GOOD_BG: Color32 = Color32::from_rgb(234, 248, 240);
-const COLOR_DANGER: Color32 = Color32::from_rgb(220, 38, 38);
+const COLOR_DANGER: Color32 = Color32::from_rgb(178, 0, 0);
 const COLOR_DANGER_BG: Color32 = Color32::from_rgb(254, 242, 242);
 
 fn bold_font(size: f32) -> FontId {
@@ -40,13 +48,22 @@ fn bold_text(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(bold_font(size))
 }
 
-const EMBEDDED_APP_EXE: &[u8] = include_bytes!("../../../dist/MN_Door.exe");
-const ICON_PNG: &[u8] = include_bytes!("../../../reference/original/mn_door/icon/door_manager.png");
+fn brand_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_BRAND_FAMILY.into()))
+}
 
-const APP_DISPLAY_NAME: &str = "MN_Door — Hệ Cửa Composite & Preview CAD";
+fn brand_text(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(brand_font(size))
+}
+
+const EMBEDDED_APP_EXE: &[u8] = include_bytes!("../../../dist/ChinHuei_Door_Studio.exe");
+const ICON_PNG: &[u8] = include_bytes!("../../app/assets/chinhuei_logo.png");
+
+const APP_DISPLAY_NAME: &str = "CHIN HUEI Door Studio";
 const APP_VERSION: &str = "0.1.0";
-const APP_PUBLISHER: &str = "Mộc Nguyên Class";
-const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MN_Door";
+const APP_PUBLISHER: &str = "Chin Huei Plastic";
+const UNINSTALL_REG_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ChinHuei_Door_Studio";
 
 #[derive(Clone)]
 struct InstallOpts {
@@ -71,13 +88,16 @@ impl Default for InstallOpts {
 
 fn default_install_dir() -> PathBuf {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local).join("Programs").join("MN_Door");
+        return PathBuf::from(local)
+            .join("Programs")
+            .join("ChinHuei_Door_Studio");
     }
-    PathBuf::from(r"C:\Users\Public\MN_Door")
+    PathBuf::from(r"C:\Users\Public\ChinHuei_Door_Studio")
 }
 
 fn desktop_shortcut_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop").join("MN_Door.lnk"))
+    std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Desktop").join("CHIN HUEI Door Studio.lnk"))
 }
 
 fn start_menu_folder() -> Option<PathBuf> {
@@ -87,22 +107,23 @@ fn start_menu_folder() -> Option<PathBuf> {
             .join("Windows")
             .join("Start Menu")
             .join("Programs")
-            .join("MN_Door")
+            .join("ChinHuei_Door_Studio")
     })
 }
 
 fn start_menu_shortcut_path() -> Option<PathBuf> {
-    start_menu_folder().map(|d| d.join("MN_Door.lnk"))
+    start_menu_folder().map(|d| d.join("CHIN HUEI Door Studio.lnk"))
 }
 
 fn install_app(opts: &InstallOpts) -> Result<String, String> {
     fs::create_dir_all(&opts.install_dir)
         .map_err(|e| format!("Không tạo được thư mục cài đặt: {e}"))?;
 
-    let app_exe = opts.install_dir.join("MN_Door.exe");
-    fs::write(&app_exe, EMBEDDED_APP_EXE).map_err(|e| format!("Lỗi ghi MN_Door.exe: {e}"))?;
+    let app_exe = opts.install_dir.join("ChinHuei_Door_Studio.exe");
+    fs::write(&app_exe, EMBEDDED_APP_EXE)
+        .map_err(|e| format!("Lỗi ghi ChinHuei_Door_Studio.exe: {e}"))?;
 
-    let uninst_exe = opts.install_dir.join("MN_Door_Uninstall.exe");
+    let uninst_exe = opts.install_dir.join("ChinHuei_Door_Studio_Uninstall.exe");
     if let Ok(cur) = std::env::current_exe()
         && cur != uninst_exe
     {
@@ -179,12 +200,13 @@ fn uninstall_app(
         let _ = hkcu.delete_subkey_all(UNINSTALL_REG_SUBKEY);
     }
 
-    let app_exe = install_dir.join("MN_Door.exe");
+    let app_exe = install_dir.join("ChinHuei_Door_Studio.exe");
     if app_exe.exists() {
-        fs::remove_file(&app_exe).map_err(|e| format!("Không xóa được MN_Door.exe: {e}"))?;
+        fs::remove_file(&app_exe)
+            .map_err(|e| format!("Không xóa được ChinHuei_Door_Studio.exe: {e}"))?;
     }
 
-    let uninst_exe = install_dir.join("MN_Door_Uninstall.exe");
+    let uninst_exe = install_dir.join("ChinHuei_Door_Studio_Uninstall.exe");
     let running_from_uninst = std::env::current_exe()
         .ok()
         .is_some_and(|p| p == uninst_exe);
@@ -204,41 +226,24 @@ struct InstallerApp {
     status_msg: String,
     status_err: bool,
     done: bool,
+    logo_tex: Option<egui::TextureHandle>,
 }
 
 impl InstallerApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut fonts = FontDefinitions::default();
-        let reg_loaded = [
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-            r"C:\Windows\Fonts\tahoma.ttf",
-        ]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
-        .and_then(|p| fs::read(p).ok())
-        .inspect(|bytes| {
-            fonts.font_data.insert(
-                "mn_ui_reg".into(),
-                Arc::new(FontData::from_owned(bytes.clone())),
-            );
-        })
-        .is_some();
-
-        let bold_loaded = [
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-        ]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
-        .and_then(|p| fs::read(p).ok())
-        .inspect(|bytes| {
-            fonts.font_data.insert(
-                "mn_ui_bold".into(),
-                Arc::new(FontData::from_owned(bytes.clone())),
-            );
-        })
-        .is_some();
+        fonts.font_data.insert(
+            "chinhuei_inter_reg".into(),
+            Arc::new(FontData::from_static(FONT_INTER_REG)),
+        );
+        fonts.font_data.insert(
+            "chinhuei_inter_bold".into(),
+            Arc::new(FontData::from_static(FONT_INTER_BOLD)),
+        );
+        fonts.font_data.insert(
+            "chinhuei_montserrat_bold".into(),
+            Arc::new(FontData::from_static(FONT_MONTSERRAT_BOLD)),
+        );
 
         let sym_loaded = [r"C:\Windows\Fonts\seguisym.ttf"]
             .into_iter()
@@ -259,35 +264,42 @@ impl InstallerApp {
             .unwrap_or_default();
         if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
             let mut idx = 0;
-            if reg_loaded {
-                list.insert(idx, "mn_ui_reg".into());
-                idx += 1;
-            }
+            list.insert(idx, "chinhuei_inter_reg".into());
+            idx += 1;
             if sym_loaded {
                 list.insert(idx, "mn_ui_sym".into());
             }
         }
-        let mut bold_chain = Vec::new();
-        if bold_loaded {
-            bold_chain.push("mn_ui_bold".into());
-        }
-        if reg_loaded {
-            bold_chain.push("mn_ui_reg".into());
-        }
+        let mut bold_chain: Vec<String> = vec![
+            "chinhuei_inter_bold".into(),
+            "chinhuei_inter_reg".into(),
+        ];
         if sym_loaded {
             bold_chain.push("mn_ui_sym".into());
         }
-        bold_chain.extend(base_prop);
+        bold_chain.extend(base_prop.iter().cloned());
         fonts
             .families
             .insert(FontFamily::Name(FONT_BOLD_FAMILY.into()), bold_chain);
+
+        let mut brand_chain: Vec<String> = vec![
+            "chinhuei_montserrat_bold".into(),
+            "chinhuei_inter_bold".into(),
+        ];
+        if sym_loaded {
+            brand_chain.push("mn_ui_sym".into());
+        }
+        brand_chain.extend(base_prop);
+        fonts
+            .families
+            .insert(FontFamily::Name(FONT_BRAND_FAMILY.into()), brand_chain);
 
         cc.egui_ctx.set_fonts(fonts);
 
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style
             .text_styles
-            .insert(TextStyle::Heading, bold_font(15.0));
+            .insert(TextStyle::Heading, brand_font(15.0));
         style
             .text_styles
             .insert(TextStyle::Body, FontId::proportional(12.5));
@@ -338,14 +350,17 @@ impl InstallerApp {
         style.spacing.interact_size = egui::vec2(40.0, 28.0);
         cc.egui_ctx.set_global_style(style);
 
+        let logo_tex = load_logo_texture(&cc.egui_ctx);
         let opts = InstallOpts::default();
         let install_dir_str = opts.install_dir.to_string_lossy().to_string();
         Self {
             opts,
             install_dir_str,
-            status_msg: "Sẵn sàng cài đặt MN_Door (100% Pure Rust, không cần quyền Admin).".into(),
+            status_msg: "Sẵn sàng cài đặt CHIN HUEI Door Studio (100% Pure Rust, không cần quyền Admin)."
+                .into(),
             status_err: false,
             done: false,
+            logo_tex,
         }
     }
 }
@@ -353,20 +368,63 @@ impl InstallerApp {
 impl eframe::App for InstallerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        egui::Panel::top("installer_brand_header")
+            .frame(egui::Frame::new().fill(COLOR_NAV_BG).inner_margin(Margin::same(0)))
+            .exact_size(52.0)
+            .show(ui, |ui| {
+                let w = ui.available_width().max(320.0);
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 52.0), egui::Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(rect, 0.0, COLOR_NAV_BG);
+                let cy = rect.center().y;
+                if let Some(tex) = &self.logo_tex {
+                    let logo_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(rect.left() + 14.0, cy - 18.0),
+                        egui::vec2(36.0, 36.0),
+                    );
+                    p.image(
+                        tex.id(),
+                        logo_rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                let tx = rect.left() + 60.0;
+                p.text(
+                    egui::Pos2::new(tx, cy - 1.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    "CHIN HUEI DOOR STUDIO",
+                    brand_font(14.0),
+                    Color32::WHITE,
+                );
+                p.text(
+                    egui::Pos2::new(tx, cy + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    "TRÌNH CÀI ĐẶT CHÍNH THỨC",
+                    bold_font(9.5),
+                    Color32::from_rgb(220, 224, 229),
+                );
+                p.hline(
+                    rect.x_range(),
+                    rect.bottom() - 1.0,
+                    Stroke::new(2.0, COLOR_BRAND_RED),
+                );
+            });
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(COLOR_BG).inner_margin(Margin::same(12)))
             .show(ui, |ui| {
                 egui::Frame::new()
                     .fill(COLOR_PANEL)
                     .stroke(Stroke::new(1.0, COLOR_LINE))
-                    .corner_radius(10)
+                    .corner_radius(8)
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(bold_text(APP_DISPLAY_NAME, 16.0).color(COLOR_INK));
+                        ui.label(brand_text(APP_DISPLAY_NAME, 15.0).color(COLOR_INK));
                         ui.label(
                             RichText::new(format!(
-                                "Phiên bản {APP_VERSION} · Phát triển bởi {APP_PUBLISHER} · Kích thước gói: {:.1} MB",
+                                "Phiên bản {APP_VERSION} · {APP_PUBLISHER} · Kích thước gói: {:.1} MB",
                                 EMBEDDED_APP_EXE.len() as f64 / (1024.0 * 1024.0)
                             ))
                             .size(12.0)
@@ -390,7 +448,10 @@ impl eframe::App for InstallerApp {
                             &mut self.opts.create_start_menu,
                             "Tạo shortcut trong Start Menu",
                         );
-                        ui.checkbox(&mut self.opts.launch_after, "Mở MN_Door ngay sau khi cài");
+                        ui.checkbox(
+                            &mut self.opts.launch_after,
+                            "Mở CHIN HUEI Door Studio ngay sau khi cài",
+                        );
 
                         ui.add_space(6.0);
                         let (status_bg, status_border, status_fg) = if self.status_err {
@@ -403,7 +464,7 @@ impl eframe::App for InstallerApp {
                         egui::Frame::new()
                             .fill(status_bg)
                             .stroke(Stroke::new(1.0, status_border))
-                            .corner_radius(8)
+                            .corner_radius(6)
                             .inner_margin(Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -421,13 +482,14 @@ impl eframe::App for InstallerApp {
                                     egui::Button::new(bold_text("Gỡ cài đặt", 13.0).color(COLOR_INK))
                                         .fill(COLOR_PANEL)
                                         .stroke(Stroke::new(1.0, COLOR_LINE))
-                                        .corner_radius(CornerRadius::same(8)),
+                                        .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()
                             {
                                 match uninstall_app(&self.opts.install_dir, true, true) {
                                     Ok(_) => {
-                                        self.status_msg = "Đã gỡ cài đặt MN_Door thành công.".into();
+                                        self.status_msg =
+                                            "Đã gỡ cài đặt CHIN HUEI Door Studio thành công.".into();
                                         self.status_err = false;
                                         self.done = false;
                                     }
@@ -443,18 +505,18 @@ impl eframe::App for InstallerApp {
                                         egui::Button::new(bold_text("Đóng", 13.0).color(COLOR_INK))
                                             .fill(COLOR_PANEL)
                                             .stroke(Stroke::new(1.0, COLOR_LINE))
-                                            .corner_radius(CornerRadius::same(8)),
+                                            .corner_radius(CornerRadius::same(6)),
                                     )
                                     .clicked()
                                 {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 let btn = egui::Button::new(
-                                    bold_text("Cài đặt ngay", 13.5).color(Color32::WHITE),
+                                    brand_text("CÀI ĐẶT NGAY", 12.5).color(Color32::WHITE),
                                 )
-                                .fill(COLOR_PRIMARY)
-                                .stroke(Stroke::new(1.0, COLOR_PRIMARY_DARK))
-                                .corner_radius(CornerRadius::same(8));
+                                .fill(COLOR_BRAND_RED)
+                                .stroke(Stroke::new(1.0, COLOR_BRAND_RED_DARK))
+                                .corner_radius(CornerRadius::same(6));
                                 if ui.add(btn).clicked() {
                                     match install_app(&self.opts) {
                                         Ok(_) => {
@@ -465,7 +527,10 @@ impl eframe::App for InstallerApp {
                                             self.status_err = false;
                                             self.done = true;
                                             if self.opts.launch_after {
-                                                let exe = self.opts.install_dir.join("MN_Door.exe");
+                                                let exe = self
+                                                    .opts
+                                                    .install_dir
+                                                    .join("ChinHuei_Door_Studio.exe");
                                                 let _ = Command::new(exe).spawn();
                                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                             }
@@ -481,6 +546,14 @@ impl eframe::App for InstallerApp {
                     });
             });
     }
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let color_img =
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    Some(ctx.load_texture("chinhuei_installer_logo", color_img, egui::TextureOptions::LINEAR))
 }
 
 fn load_window_icon() -> Option<Arc<egui::IconData>> {
@@ -548,15 +621,15 @@ fn main() -> eframe::Result<()> {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([540.0, 355.0])
+        .with_inner_size([560.0, 405.0])
         .with_resizable(false)
-        .with_title("Cài đặt MN_Door — Hệ Cửa Composite & Preview CAD");
+        .with_title("Cài đặt CHIN HUEI Door Studio");
     if let Some(ic) = load_window_icon() {
         viewport = viewport.with_icon(ic);
     }
 
     eframe::run_native(
-        "MN_Door Setup",
+        "CHIN HUEI Door Studio Setup",
         eframe::NativeOptions {
             viewport,
             ..Default::default()

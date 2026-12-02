@@ -5,9 +5,9 @@
 use crate::fonts::{
     COLOR_CANVAS_BG, COLOR_DANGER, COLOR_GOOD, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK,
     COLOR_MINI_ACTIVE_BG, COLOR_MINI_ACTIVE_BORDER, COLOR_MINI_ACTIVE_FG, COLOR_MUTED, COLOR_PANEL,
-    COLOR_PRIMARY, COLOR_PRIMARY_SOFT, COLOR_SELECTED, COLOR_TOOL_ACTIVE,
-    COLOR_TOOL_ACTIVE_BORDER, bold_font, bold_text, draw_vertical_text, mn_secondary_button,
-    paint_eye_glyph,
+    COLOR_PRIMARY, COLOR_PRIMARY_BORDER, COLOR_PRIMARY_DARK, COLOR_PRIMARY_SOFT, COLOR_SELECTED,
+    COLOR_TOOL_ACTIVE, COLOR_TOOL_ACTIVE_BORDER, bold_font, bold_text, draw_vertical_text,
+    mn_secondary_button, paint_eye_glyph,
 };
 use crate::state::{
     DrawStage, StudioState, ToolMode, compute_assigned_contour_groups, job_color,
@@ -952,7 +952,7 @@ fn draw_floating_formula_bar(ctx: &egui::Context, st: &mut StudioState, canvas_r
             ui.set_max_width(max_bar_w);
             egui::Frame::new()
                 .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 250))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(147, 197, 253)))
+                .stroke(Stroke::new(1.0, COLOR_PRIMARY_BORDER))
                 .corner_radius(6)
                 .shadow(egui::Shadow {
                     offset: [0, 2],
@@ -966,13 +966,12 @@ fn draw_floating_formula_bar(ctx: &egui::Context, st: &mut StudioState, canvas_r
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
 
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(219, 234, 254))
+                            .fill(COLOR_PRIMARY_SOFT)
                             .corner_radius(3)
                             .inner_margin(Margin::symmetric(6, 3))
                             .show(ui, |ui| {
                                 ui.label(
-                                    bold_text(badge_text, 10.5)
-                                        .color(Color32::from_rgb(29, 78, 216)),
+                                    bold_text(badge_text, 10.5).color(COLOR_PRIMARY_DARK),
                                 );
                             });
 

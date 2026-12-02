@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod canvas_2d;
+mod cloud_sync;
 mod fonts;
 mod job_modal;
 mod nesting_gcode_tab;
@@ -11,9 +12,13 @@ mod settings_tab;
 mod state;
 mod top_tabs;
 
+use crate::cloud_sync::{
+    CloudSyncState, draw_license_gate_overlay, draw_license_update_modal, draw_status_bar_badges,
+};
+
 use crate::fonts::{
-    COLOR_BG, COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_PANEL,
-    find_available_vn_font, install_fonts_and_style,
+    COLOR_BG, COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_NAV_BG,
+    COLOR_PANEL, COLOR_PANEL_SUB, find_available_vn_font, install_fonts_and_style,
 };
 use crate::job_modal::show_job_assign_modal;
 use crate::nesting_gcode_tab::{NestingGcodeState, NestingSubTab, draw_nesting_gcode_tab};
@@ -34,17 +39,21 @@ use mn_gcode_engine::load_mn_door_settings;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const ICON_PNG: &[u8] = include_bytes!("../../../reference/original/mn_door/icon/door_manager.png");
+const ICON_PNG: &[u8] = include_bytes!("../assets/chinhuei_logo.png");
 
 struct MnDoorApp {
     state: StudioState,
     nesting: NestingGcodeState,
     settings: SettingsTabState,
+    logo_tex: Option<egui::TextureHandle>,
+    cloud: CloudSyncState,
 }
 
 impl MnDoorApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts_and_style(&cc.egui_ctx);
+        let logo_tex = load_logo_texture(&cc.egui_ctx);
+        let cloud = CloudSyncState::new(cc.egui_ctx.clone());
         let (loaded_settings, active_idx, note) = load_mn_door_settings();
         Self {
             state: StudioState::load_initial(),
@@ -54,6 +63,8 @@ impl MnDoorApp {
                 note.clone(),
             ),
             settings: SettingsTabState::new(loaded_settings.label_settings, note),
+            logo_tex,
+            cloud,
         }
     }
 }
@@ -61,27 +72,33 @@ impl MnDoorApp {
 impl eframe::App for MnDoorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.cloud.poll(&ctx);
+        if self.cloud.pending_restart {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.state.allow_gcode_export = self.cloud.has_permission("gcode.export");
 
         egui::Panel::top("top_app_tabs_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(COLOR_BG)
+                    .fill(COLOR_NAV_BG)
                     .inner_margin(egui::Margin::same(0)),
             )
-            .exact_size(48.0)
+            .exact_size(52.0)
             .show(ui, |ui| {
-                draw_top_tab_bar(ui, &mut self.state);
+                draw_top_tab_bar(ui, &mut self.state, self.logo_tex.as_ref());
             });
 
         let status_resp = egui::Panel::bottom("app_status_guide_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(244, 246, 249))
+                    .fill(COLOR_PANEL_SUB)
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .exact_size(26.0)
             .show(ui, |ui| {
-                draw_bottom_status_bar(ui, &self.state, &self.nesting);
+                draw_bottom_status_bar(ui, &ctx, &self.state, &self.nesting, &mut self.cloud);
             })
             .response;
         ui.painter().hline(
@@ -184,6 +201,12 @@ impl eframe::App for MnDoorApp {
             }
         }
 
+        if !self.cloud.is_unlocked() {
+            draw_license_gate_overlay(&ctx, &mut self.cloud, self.logo_tex.as_ref());
+        } else if self.cloud.modal_open {
+            draw_license_update_modal(&ctx, &mut self.cloud, self.logo_tex.as_ref());
+        }
+
         if let Some((msg, is_err)) = self.state.active_toast().map(|(m, e)| (m.to_string(), e)) {
             egui::Area::new(egui::Id::unique("toast_area"))
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -42.0))
@@ -241,8 +264,10 @@ fn status_bar_guide_text(state: &StudioState, nesting: &NestingGcodeState) -> St
 
 fn draw_bottom_status_bar(
     ui: &mut egui::Ui,
+    ctx: &egui::Context,
     state: &StudioState,
     nesting: &NestingGcodeState,
+    cloud: &mut CloudSyncState,
 ) {
     let bar_w = ui.available_width().max(240.0);
     ui.set_min_width(bar_w);
@@ -270,7 +295,7 @@ fn draw_bottom_status_bar(
         let badge_galley =
             ui.painter()
                 .layout_no_wrap(badge_txt.clone(), FontId::proportional(11.0), COLOR_MUTED);
-        let badge_w = badge_galley.size().x + 14.0;
+        let badge_w = badge_galley.size().x + 245.0;
         let text_max_w = (ui.available_width() - badge_w - 8.0).max(80.0);
         let guide = status_bar_guide_text(state, nesting);
         ui.allocate_ui_with_layout(
@@ -286,9 +311,18 @@ fn draw_bottom_status_bar(
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            draw_status_bar_badges(ui, ctx, cloud);
             ui.label(egui::RichText::new(badge_txt).size(11.0).color(COLOR_MUTED));
         });
     });
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let color_img =
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    Some(ctx.load_texture("chinhuei_logo", color_img, egui::TextureOptions::LINEAR))
 }
 
 fn load_window_icon() -> Option<Arc<egui::IconData>> {
@@ -379,7 +413,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 820.0])
         .with_min_inner_size([1024.0, 680.0])
-        .with_title("MN_Door — Hệ Cửa Composite & Preview CAD (100% Pure Rust)");
+        .with_title("CHIN HUEI Door Studio");
     if let Some(ic) = load_window_icon() {
         viewport = viewport.with_icon(ic);
     }
@@ -390,7 +424,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "MN_Door",
+        "CHIN HUEI Door Studio",
         options,
         Box::new(|cc| Ok(Box::new(MnDoorApp::new(cc)))),
     )

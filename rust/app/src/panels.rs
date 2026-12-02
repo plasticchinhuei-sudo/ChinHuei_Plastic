@@ -5,8 +5,8 @@
 
 use crate::fonts::{
     COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_PANEL,
-    COLOR_PANEL_SUB, COLOR_PRIMARY, COLOR_PRIMARY_DARK, COLOR_PRIMARY_SOFT, COLOR_SOFT_2,
-    bold_font, bold_text, draw_del_x_button, draw_eye_button, mn_primary_button,
+    COLOR_PANEL_SUB, COLOR_PRIMARY, COLOR_PRIMARY_BORDER, COLOR_PRIMARY_DARK, COLOR_PRIMARY_SOFT,
+    COLOR_SOFT_2, bold_font, bold_text, draw_del_x_button, draw_eye_button, mn_primary_button,
     mn_secondary_button,
 };
 use crate::state::{RightTab, StudioState, compute_assigned_contour_groups, job_color, job_label};
@@ -259,11 +259,7 @@ fn draw_mini_add_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Resp
     let (fill, border, fg) = if active {
         (COLOR_PRIMARY, COLOR_PRIMARY_DARK, Color32::WHITE)
     } else {
-        (
-            COLOR_PANEL,
-            Color32::from_rgb(54, 112, 156),
-            Color32::from_rgb(30, 64, 175),
-        )
+        (COLOR_PANEL, COLOR_PRIMARY, COLOR_PRIMARY_DARK)
     };
     let btn = egui::Button::new(bold_text(label, 10.5).color(fg))
         .fill(fill)
@@ -1617,7 +1613,7 @@ fn accordion_section(
     let mut clicked = false;
     let body_spacing = ui.spacing().item_spacing;
     let frame_stroke = if is_open {
-        Stroke::new(1.0, Color32::from_rgb(147, 197, 253))
+        Stroke::new(1.0, COLOR_PRIMARY_BORDER)
     } else {
         Stroke::new(1.0, COLOR_LINE)
     };

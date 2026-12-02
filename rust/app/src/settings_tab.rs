@@ -236,7 +236,7 @@ fn draw_cnc_tools_inline(
 
     ui.horizontal(|ui| {
         let add_btn = egui::Button::new(bold_text("Add tool", 11.5).color(Color32::WHITE))
-            .fill(Color32::from_rgb(29, 78, 216))
+            .fill(COLOR_PRIMARY)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(4));
         if ui.add_sized([80.0, 26.0], add_btn).clicked() {
@@ -984,7 +984,7 @@ fn draw_cnc_page(
                                 let btn_dup = egui::Button::new(
                                     bold_text("Nhân bản", 10.5).color(Color32::WHITE),
                                 )
-                                .fill(Color32::from_rgb(29, 78, 216))
+                                .fill(COLOR_PRIMARY)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(3));
                                 if ui.add_sized([62.0, 24.0], btn_dup).clicked() {
@@ -1035,21 +1035,18 @@ fn draw_cnc_page(
                                             painter.rect_filled(
                                                 rect,
                                                 CornerRadius::ZERO,
-                                                Color32::from_rgb(239, 246, 255),
+                                                COLOR_PRIMARY_SOFT,
                                             );
                                             painter.hline(
                                                 rect.x_range(),
                                                 rect.bottom() - 0.5,
-                                                Stroke::new(
-                                                    1.5,
-                                                    Color32::from_rgb(29, 78, 216),
-                                                ),
+                                                Stroke::new(1.5, COLOR_PRIMARY_DARK),
                                             );
                                         } else if resp.hovered() {
                                             painter.rect_filled(
                                                 rect,
                                                 CornerRadius::ZERO,
-                                                Color32::from_rgb(248, 250, 252),
+                                                COLOR_PANEL_SUB,
                                             );
                                         }
                                         let display_name = if p.name.trim().is_empty() {
@@ -1058,7 +1055,7 @@ fn draw_cnc_page(
                                             p.name.as_str()
                                         };
                                         let text_col = if active {
-                                            Color32::from_rgb(29, 78, 216)
+                                            COLOR_PRIMARY_DARK
                                         } else {
                                             COLOR_INK
                                         };

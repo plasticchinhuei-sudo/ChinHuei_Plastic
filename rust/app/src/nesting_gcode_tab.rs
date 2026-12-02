@@ -332,7 +332,7 @@ impl NestingGcodeState {
         } else {
             top_plan.clone()
         };
-        let gcode = emit_sheet_gcode(&active_plan, &profile, "MN_Door");
+        let gcode = emit_sheet_gcode(&active_plan, &profile, "CHIN_HUEI_Door_Studio");
         self.cached_top_plan = Some(top_plan);
         self.cached_bottom_plan = bot_plan;
         self.cached_plan = Some(active_plan);
@@ -542,6 +542,13 @@ impl NestingGcodeState {
     }
 
     fn export_all_gcode(&mut self, studio: &mut StudioState) {
+        if !studio.allow_gcode_export {
+            studio.notify(
+                "Tài khoản chưa được cấp quyền xuất G-code (gcode.export).",
+                true,
+            );
+            return;
+        }
         let Some(res) = self.result.as_ref() else {
             studio.notify("Chưa có kết quả Nesting để xuất G-code.", true);
             return;
@@ -568,7 +575,7 @@ impl NestingGcodeState {
                     &self.layer_jobs,
                     SheetSide::Top,
                 );
-                let gcode_top = emit_sheet_gcode(&plan_top, &profile, "MN_Door");
+                let gcode_top = emit_sheet_gcode(&plan_top, &profile, "CHIN_HUEI_Door_Studio");
                 let fname_top = emit_sheet_filename(&plan_top, &profile);
                 let target_top = folder.join(&fname_top);
                 if let Err(e) = fs::write(&target_top, gcode_top.as_bytes()) {
@@ -586,7 +593,7 @@ impl NestingGcodeState {
                         SheetSide::Bottom,
                     );
                     if !plan_bot.operations.is_empty() {
-                        let gcode_bot = emit_sheet_gcode(&plan_bot, &profile, "MN_Door");
+                        let gcode_bot = emit_sheet_gcode(&plan_bot, &profile, "CHIN_HUEI_Door_Studio");
                         let fname_bot = emit_sheet_filename(&plan_bot, &profile);
                         let target_bot = folder.join(&fname_bot);
                         if let Err(e) = fs::write(&target_bot, gcode_bot.as_bytes()) {

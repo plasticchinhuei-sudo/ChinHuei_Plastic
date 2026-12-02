@@ -1,0 +1,25 @@
+﻿{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chinhuei-api",
+  "account_id": "fb45ceed52285b8cfb4e7b83b44dd45c",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "vars": {
+    "APP_NAME": "CHIN HUEI Door Studio",
+    "BRAND_OWNER": "Chin Huei Plastic"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chinhuei-db",
+      "database_id": "651e223d-9341-493c-b923-0f9d0aea262c"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "UPDATES_BUCKET",
+      "bucket_name": "chinhuei-updates"
+    }
+  ]
+}
+

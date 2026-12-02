@@ -1,0 +1,10 @@
+# Secrets & local Wrangler state (never commit)
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+node_modules/
+*.log
+*.sqlite
+*.sqlite3

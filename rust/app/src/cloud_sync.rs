@@ -1,0 +1,1479 @@
+//! Standalone Cloudflare License (HWID + RBAC + 7-day Offline Grace) & Auto Update (R2 + SHA-256)
+//! client for CHIN HUEI Door Studio. Uses native Windows `curl.exe` + pure-Rust SHA-256 (zero extra crates).
+
+#![forbid(unsafe_code)]
+
+use crate::fonts::{
+    COLOR_BRAND_RED, COLOR_DANGER, COLOR_GOOD, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED,
+    COLOR_NAV_BG, COLOR_PANEL, COLOR_PANEL_SUB, COLOR_PRIMARY, COLOR_PRIMARY_DARK,
+    COLOR_PRIMARY_SOFT, bold_font, bold_text, brand_font, brand_text, mn_secondary_button,
+};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub const DEFAULT_API_BASE: &str = "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const OFFLINE_GRACE_SECS: u64 = 7 * 86_400;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedLicense {
+    pub api_base: String,
+    pub license_key: String,
+    pub machine_hwid: String,
+    pub plan: String,
+    pub customer_name: String,
+    pub role: Option<String>,
+    pub permissions: Vec<String>,
+    pub expires_at: Option<String>,
+    pub proof: String,
+    pub verified_at_unix: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub sha256: String,
+    pub file_size: u64,
+    pub is_mandatory: bool,
+    pub release_notes: String,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LicenseStatus {
+    Checking,
+    Active { offline_grace: bool },
+    Unactivated,
+    Locked(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Downloading,
+    Applying,
+    Error(String),
+}
+
+enum CloudEvent {
+    Activated(Result<CachedLicense, String>),
+    Verified(Result<CachedLicense, VerifyErr>),
+    Deactivated(Result<(), String>),
+    UpdateChecked(Result<Option<UpdateInfo>, String>),
+    UpdateLaunched(Result<(), String>),
+}
+
+enum VerifyErr {
+    Rejected(String),
+    Network(String),
+}
+
+pub struct CloudSyncState {
+    pub machine_hwid: String,
+    pub machine_name: String,
+    pub api_base: String,
+    pub key_input: String,
+    pub cached: Option<CachedLicense>,
+    pub license_status: LicenseStatus,
+    pub update_status: UpdateStatus,
+    pub busy_license: bool,
+    pub modal_open: bool,
+    pub status_note: String,
+    pub status_is_err: bool,
+    pub pending_restart: bool,
+    tx: Sender<CloudEvent>,
+    rx: Receiver<CloudEvent>,
+}
+
+impl CloudSyncState {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let machine_hwid = compute_machine_hwid();
+        let machine_name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "Windows-PC".into());
+        let cached = load_cached_license();
+        let now = now_unix();
+
+        let (api_base, key_input, license_status, status_note) = match &cached {
+            Some(c) if is_offline_grace_valid(c, &machine_hwid, now) => (
+                c.api_base.clone(),
+                c.license_key.clone(),
+                LicenseStatus::Active {
+                    offline_grace: true,
+                },
+                "Đang dùng bộ nhớ đệm (Offline Grace 7 ngày) — đang xác thực lại...".into(),
+            ),
+            Some(c) => (
+                c.api_base.clone(),
+                c.license_key.clone(),
+                LicenseStatus::Checking,
+                "Đang xác thực lại License với máy chủ ChinHuei...".into(),
+            ),
+            None => (
+                DEFAULT_API_BASE.into(),
+                String::new(),
+                LicenseStatus::Unactivated,
+                "Nhập License Key do ChinHuei cấp để kích hoạt phần mềm.".into(),
+            ),
+        };
+
+        let mut st = Self {
+            machine_hwid,
+            machine_name,
+            api_base,
+            key_input,
+            cached,
+            license_status,
+            update_status: UpdateStatus::Idle,
+            busy_license: false,
+            modal_open: false,
+            status_note,
+            status_is_err: false,
+            pending_restart: false,
+            tx,
+            rx,
+        };
+
+        if st.cached.is_some() {
+            st.start_verify(&ctx);
+        }
+        st.start_check_update(&ctx);
+        st
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        matches!(self.license_status, LicenseStatus::Active { .. })
+    }
+
+    pub fn has_permission(&self, code: &str) -> bool {
+        if !self.is_unlocked() {
+            return false;
+        }
+        match &self.cached {
+            Some(c) if !c.permissions.is_empty() => c.permissions.iter().any(|p| p == code),
+            _ => true,
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                CloudEvent::Activated(res) => {
+                    self.busy_license = false;
+                    match res {
+                        Ok(lic) => {
+                            let _ = save_cached_license(&lic);
+                            self.key_input = lic.license_key.clone();
+                            self.cached = Some(lic);
+                            self.license_status = LicenseStatus::Active {
+                                offline_grace: false,
+                            };
+                            self.status_note = "Kích hoạt License thành công.".into();
+                            self.status_is_err = false;
+                        }
+                        Err(e) => {
+                            self.license_status = if self.cached.is_some() {
+                                LicenseStatus::Locked(e.clone())
+                            } else {
+                                LicenseStatus::Unactivated
+                            };
+                            self.status_note = e;
+                            self.status_is_err = true;
+                        }
+                    }
+                }
+                CloudEvent::Verified(res) => {
+                    self.busy_license = false;
+                    match res {
+                        Ok(lic) => {
+                            let _ = save_cached_license(&lic);
+                            self.cached = Some(lic);
+                            self.license_status = LicenseStatus::Active {
+                                offline_grace: false,
+                            };
+                            self.status_note = "License đã xác thực trực tuyến.".into();
+                            self.status_is_err = false;
+                        }
+                        Err(VerifyErr::Rejected(msg)) => {
+                            let _ = remove_cached_license();
+                            self.cached = None;
+                            self.license_status = LicenseStatus::Locked(msg.clone());
+                            self.status_note = msg;
+                            self.status_is_err = true;
+                        }
+                        Err(VerifyErr::Network(msg)) => {
+                            let now = now_unix();
+                            if let Some(c) = &self.cached
+                                && is_offline_grace_valid(c, &self.machine_hwid, now)
+                            {
+                                self.license_status = LicenseStatus::Active {
+                                    offline_grace: true,
+                                };
+                                self.status_note =
+                                    "Chế độ Offline Grace (không có mạng, dùng tạm tối đa 7 ngày)."
+                                        .into();
+                                self.status_is_err = false;
+                            } else {
+                                let err = format!(
+                                    "Không kết nối được máy chủ License ({msg}). Hãy kiểm tra Internet."
+                                );
+                                self.license_status = LicenseStatus::Locked(err.clone());
+                                self.status_note = err;
+                                self.status_is_err = true;
+                            }
+                        }
+                    }
+                }
+                CloudEvent::Deactivated(res) => {
+                    self.busy_license = false;
+                    let _ = remove_cached_license();
+                    self.cached = None;
+                    self.license_status = LicenseStatus::Unactivated;
+                    self.modal_open = false;
+                    match res {
+                        Ok(()) => {
+                            self.status_note =
+                                "Đã hủy kích hoạt máy này. Bạn có thể chuyển Key sang máy khác."
+                                    .into();
+                            self.status_is_err = false;
+                        }
+                        Err(e) => {
+                            self.status_note = format!("Đã xóa license cục bộ ({e}).");
+                            self.status_is_err = false;
+                        }
+                    }
+                }
+                CloudEvent::UpdateChecked(res) => match res {
+                    Ok(Some(info)) => {
+                        self.update_status = UpdateStatus::Available(info);
+                    }
+                    Ok(None) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                    }
+                    Err(e) => {
+                        self.update_status = UpdateStatus::Error(e);
+                    }
+                },
+                CloudEvent::UpdateLaunched(res) => match res {
+                    Ok(()) => {
+                        self.update_status = UpdateStatus::Applying;
+                        self.pending_restart = true;
+                    }
+                    Err(e) => {
+                        self.update_status = UpdateStatus::Error(e);
+                    }
+                },
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn start_activate(&mut self, ctx: &egui::Context) {
+        let key = self.key_input.trim().to_uppercase();
+        if key.is_empty() {
+            self.status_note = "Vui lòng nhập License Key.".into();
+            self.status_is_err = true;
+            return;
+        }
+        self.key_input = key.clone();
+        self.busy_license = true;
+        self.status_note = "Đang gửi yêu cầu kích hoạt lên Cloudflare...".into();
+        self.status_is_err = false;
+
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let api_base = self.api_base.clone();
+        let hwid = self.machine_hwid.clone();
+        let mname = self.machine_name.clone();
+        std::thread::spawn(move || {
+            let res = activate_remote(&api_base, &key, &hwid, &mname);
+            let _ = tx.send(CloudEvent::Activated(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_verify(&mut self, ctx: &egui::Context) {
+        let Some(cached) = self.cached.clone() else {
+            self.license_status = LicenseStatus::Unactivated;
+            return;
+        };
+        self.busy_license = true;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let hwid = self.machine_hwid.clone();
+        std::thread::spawn(move || {
+            let res = verify_remote(&cached, &hwid);
+            let _ = tx.send(CloudEvent::Verified(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_deactivate(&mut self, ctx: &egui::Context) {
+        let Some(cached) = self.cached.clone() else {
+            let _ = remove_cached_license();
+            self.license_status = LicenseStatus::Unactivated;
+            return;
+        };
+        self.busy_license = true;
+        self.status_note = "Đang hủy kích hoạt thiết bị...".into();
+        self.status_is_err = false;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let hwid = self.machine_hwid.clone();
+        std::thread::spawn(move || {
+            let res = deactivate_remote(&cached.api_base, &cached.license_key, &hwid);
+            let _ = tx.send(CloudEvent::Deactivated(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_check_update(&mut self, ctx: &egui::Context) {
+        self.update_status = UpdateStatus::Checking;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let api_base = self.api_base.clone();
+        std::thread::spawn(move || {
+            let res = check_latest_update(&api_base);
+            let _ = tx.send(CloudEvent::UpdateChecked(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_download_and_apply_update(&mut self, ctx: &egui::Context, info: UpdateInfo) {
+        self.update_status = UpdateStatus::Downloading;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = download_and_launch_updater(&info);
+            let _ = tx.send(CloudEvent::UpdateLaunched(res));
+            ctx.request_repaint();
+        });
+    }
+}
+
+pub fn license_file_path() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local)
+            .join("ChinHuei_Door_Studio")
+            .join("license.json");
+    }
+    PathBuf::from(r"C:\Users\Public\ChinHuei_Door_Studio\license.json")
+}
+
+fn load_cached_license() -> Option<CachedLicense> {
+    let p = license_file_path();
+    let raw = fs::read_to_string(p).ok()?;
+    serde_json::from_str::<CachedLicense>(&raw).ok()
+}
+
+fn save_cached_license(lic: &CachedLicense) -> Result<(), String> {
+    let p = license_file_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Lỗi tạo thư mục license: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(lic).map_err(|e| format!("Lỗi serialize: {e}"))?;
+    fs::write(p, text).map_err(|e| format!("Lỗi ghi license.json: {e}"))
+}
+
+fn remove_cached_license() -> Result<(), String> {
+    let p = license_file_path();
+    if p.exists() {
+        fs::remove_file(p).map_err(|e| format!("Lỗi xóa license.json: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn is_offline_grace_valid(cached: &CachedLicense, hwid: &str, now_secs: u64) -> bool {
+    if cached.machine_hwid != hwid || cached.license_key.trim().is_empty() {
+        return false;
+    }
+    now_secs.saturating_sub(cached.verified_at_unix) <= OFFLINE_GRACE_SECS
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn compute_machine_hwid() -> String {
+    let guid = read_windows_machine_guid().unwrap_or_default();
+    let comp = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "CH-PC".into());
+    let seed = format!("CHINHUEI_HWID|{}|{}", guid.trim(), comp.trim());
+    let digest = sha256_hex(seed.as_bytes());
+    format!("CH-HWID-{}", digest[..16].to_ascii_uppercase())
+}
+
+fn read_windows_machine_guid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg");
+        cmd.args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains("MachineGuid") {
+                return line.split_whitespace().last().map(String::from);
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn curl_executable() -> &'static str {
+    #[cfg(windows)]
+    {
+        if Path::new(r"C:\Windows\System32\curl.exe").is_file() {
+            r"C:\Windows\System32\curl.exe"
+        } else {
+            "curl"
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        "curl"
+    }
+}
+
+fn http_json(method: &str, url: &str, json_body: Option<&str>) -> Result<(u16, String), String> {
+    let mut cmd = Command::new(curl_executable());
+    cmd.args([
+        "-sS",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "20",
+        "-X",
+        method,
+        "-H",
+        "Content-Type: application/json",
+        "-w",
+        "\n%{http_code}",
+    ]);
+    if json_body.is_some() {
+        cmd.args(["-d", "@-"]);
+        cmd.stdin(Stdio::piped());
+    }
+    cmd.arg(url);
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Không chạy được curl.exe: {e}"))?;
+
+    if let Some(body) = json_body
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("Lỗi ghi request body: {e}"))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Lỗi chờ phản hồi mạng: {e}"))?;
+    if !out.status.success() {
+        let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err_msg.is_empty() {
+            "Lỗi kết nối mạng".into()
+        } else {
+            err_msg
+        });
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim_end();
+    let Some((body_part, code_part)) = trimmed.rsplit_once('\n') else {
+        return Err("Phản hồi HTTP không hợp lệ".into());
+    };
+    let status = code_part
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| "Mã HTTP không hợp lệ".to_string())?;
+    Ok((status, body_part.to_string()))
+}
+
+fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(curl_executable());
+    cmd.args([
+        "-sS",
+        "-L",
+        "-f",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "300",
+        "-o",
+        dest.to_string_lossy().as_ref(),
+        url,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Không tải được file cập nhật: {e}"))?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if msg.is_empty() {
+            "Tải file từ R2 thất bại".into()
+        } else {
+            msg
+        });
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ActivateResponse {
+    ok: Option<bool>,
+    valid: Option<bool>,
+    error: Option<String>,
+    license_key: Option<String>,
+    plan: Option<String>,
+    customer_name: Option<String>,
+    expires_at: Option<String>,
+    role: Option<String>,
+    permissions: Option<Vec<String>>,
+    proof: Option<String>,
+}
+
+fn activate_remote(
+    api_base: &str,
+    license_key: &str,
+    hwid: &str,
+    machine_name: &str,
+) -> Result<CachedLicense, String> {
+    let url = format!("{}/api/v1/license/activate", api_base.trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "license_key": license_key,
+        "machine_hwid": hwid,
+        "machine_name": machine_name,
+        "os_info": std::env::consts::OS,
+        "app_version": APP_VERSION,
+    })
+    .to_string();
+
+    let (status, body) = http_json("POST", &url, Some(&payload))?;
+    let parsed: ActivateResponse =
+        serde_json::from_str(&body).map_err(|e| format!("Phản hồi JSON lỗi: {e}"))?;
+
+    if status >= 400 || parsed.valid != Some(true) || parsed.ok != Some(true) {
+        return Err(parsed
+            .error
+            .unwrap_or_else(|| format!("Kích hoạt thất bại (HTTP {status})")));
+    }
+
+    Ok(CachedLicense {
+        api_base: api_base.trim_end_matches('/').to_string(),
+        license_key: parsed
+            .license_key
+            .unwrap_or_else(|| license_key.to_string()),
+        machine_hwid: hwid.to_string(),
+        plan: parsed.plan.unwrap_or_else(|| "standard".into()),
+        customer_name: parsed.customer_name.unwrap_or_default(),
+        role: parsed.role,
+        permissions: parsed.permissions.unwrap_or_default(),
+        expires_at: parsed.expires_at,
+        proof: parsed.proof.unwrap_or_default(),
+        verified_at_unix: now_unix(),
+    })
+}
+
+#[derive(Deserialize)]
+struct VerifyResponse {
+    valid: Option<bool>,
+    reason: Option<String>,
+    error: Option<String>,
+    plan: Option<String>,
+    expires_at: Option<String>,
+    role: Option<String>,
+    permissions: Option<Vec<String>>,
+    proof: Option<String>,
+}
+
+fn verify_remote(cached: &CachedLicense, hwid: &str) -> Result<CachedLicense, VerifyErr> {
+    let url = format!(
+        "{}/api/v1/license/verify",
+        cached.api_base.trim_end_matches('/')
+    );
+    let payload = serde_json::json!({
+        "license_key": cached.license_key,
+        "machine_hwid": hwid,
+        "app_version": APP_VERSION,
+    })
+    .to_string();
+
+    let (status, body) =
+        http_json("POST", &url, Some(&payload)).map_err(VerifyErr::Network)?;
+    let parsed: VerifyResponse = serde_json::from_str(&body)
+        .map_err(|e| VerifyErr::Network(format!("JSON lỗi: {e}")))?;
+
+    if status == 403 || status == 404 || parsed.valid == Some(false) {
+        let reason = parsed
+            .reason
+            .or(parsed.error)
+            .unwrap_or_else(|| "License không còn hợp lệ".into());
+        let msg = match reason.as_str() {
+            "expired" => "License Key đã hết hạn.".into(),
+            "device_not_activated" => "Thiết bị này đã bị gỡ khỏi License.".into(),
+            "status_revoked" => "License Key đã bị thu hồi.".into(),
+            "status_suspended" => "License Key đang bị tạm khóa.".into(),
+            "not_found" => "License Key không tồn tại.".into(),
+            "permission_denied" => "Tài khoản không có quyền app.use.".into(),
+            other => format!("License bị từ chối: {other}"),
+        };
+        return Err(VerifyErr::Rejected(msg));
+    }
+
+    if status >= 500 {
+        return Err(VerifyErr::Network(format!("Máy chủ lỗi HTTP {status}")));
+    }
+
+    Ok(CachedLicense {
+        api_base: cached.api_base.clone(),
+        license_key: cached.license_key.clone(),
+        machine_hwid: hwid.to_string(),
+        plan: parsed.plan.unwrap_or_else(|| cached.plan.clone()),
+        customer_name: cached.customer_name.clone(),
+        role: parsed.role.or_else(|| cached.role.clone()),
+        permissions: parsed
+            .permissions
+            .unwrap_or_else(|| cached.permissions.clone()),
+        expires_at: parsed.expires_at.or_else(|| cached.expires_at.clone()),
+        proof: parsed.proof.unwrap_or_else(|| cached.proof.clone()),
+        verified_at_unix: now_unix(),
+    })
+}
+
+fn deactivate_remote(api_base: &str, license_key: &str, hwid: &str) -> Result<(), String> {
+    let url = format!(
+        "{}/api/v1/license/deactivate",
+        api_base.trim_end_matches('/')
+    );
+    let payload = serde_json::json!({
+        "license_key": license_key,
+        "machine_hwid": hwid,
+    })
+    .to_string();
+    let (status, body) = http_json("POST", &url, Some(&payload))?;
+    if status >= 400 {
+        return Err(format!("HTTP {status}: {body}"));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct LatestUpdateResponse {
+    ok: Option<bool>,
+    has_update: Option<bool>,
+    version: Option<String>,
+    sha256: Option<String>,
+    file_size: Option<u64>,
+    is_mandatory: Option<bool>,
+    release_notes: Option<String>,
+    download_url: Option<String>,
+}
+
+fn check_latest_update(api_base: &str) -> Result<Option<UpdateInfo>, String> {
+    let url = format!(
+        "{}/api/v1/update/latest?channel=stable&current={}",
+        api_base.trim_end_matches('/'),
+        APP_VERSION
+    );
+    let (status, body) = http_json("GET", &url, None)?;
+    if status >= 400 {
+        return Err(format!("Kiểm tra cập nhật lỗi HTTP {status}"));
+    }
+    let parsed: LatestUpdateResponse =
+        serde_json::from_str(&body).map_err(|e| format!("JSON update lỗi: {e}"))?;
+    if parsed.ok != Some(true) || parsed.has_update != Some(true) {
+        return Ok(None);
+    }
+    let Some(ver) = parsed.version else {
+        return Ok(None);
+    };
+    if compare_semver(&ver, APP_VERSION) != Ordering::Greater {
+        return Ok(None);
+    }
+    let Some(download_url) = parsed.download_url else {
+        return Ok(None);
+    };
+    Ok(Some(UpdateInfo {
+        version: ver,
+        sha256: parsed.sha256.unwrap_or_default().to_lowercase(),
+        file_size: parsed.file_size.unwrap_or(0),
+        is_mandatory: parsed.is_mandatory.unwrap_or(false),
+        release_notes: parsed.release_notes.unwrap_or_default(),
+        download_url,
+    }))
+}
+
+fn download_and_launch_updater(info: &UpdateInfo) -> Result<(), String> {
+    let cur_exe =
+        std::env::current_exe().map_err(|e| format!("Không xác định được file đang chạy: {e}"))?;
+    let temp_dir = std::env::temp_dir();
+    let safe_ver = info
+        .version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
+        .collect::<String>();
+    let dl_path = temp_dir.join(format!("ChinHuei_Door_Studio_update_{safe_ver}.exe"));
+    if dl_path.exists() {
+        let _ = fs::remove_file(&dl_path);
+    }
+
+    download_to_file(&info.download_url, &dl_path)?;
+
+    let actual_sha = sha256_file_hex(&dl_path)?;
+    if !info.sha256.is_empty() && actual_sha != info.sha256.to_ascii_lowercase() {
+        let _ = fs::remove_file(&dl_path);
+        return Err(format!(
+            "SHA-256 không khớp (tải về {actual_sha}, mong đợi {})",
+            info.sha256
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        let script_path = temp_dir.join("chinhuei_apply_update.cmd");
+        let dl_s = dl_path.to_string_lossy();
+        let cur_s = cur_exe.to_string_lossy();
+        let cmd_body = format!(
+            "@echo off\r\n\
+             setlocal\r\n\
+             ping -n 2 127.0.0.1 >nul\r\n\
+             for /L %%i in (1,1,10) do (\r\n\
+               copy /Y \"{dl_s}\" \"{cur_s}\" >nul 2>&1 && goto :launched\r\n\
+               ping -n 2 127.0.0.1 >nul\r\n\
+             )\r\n\
+             goto :cleanup\r\n\
+             :launched\r\n\
+             start \"\" \"{cur_s}\"\r\n\
+             :cleanup\r\n\
+             del /F /Q \"{dl_s}\" >nul 2>&1\r\n\
+             del /F /Q \"%~f0\" >nul 2>&1\r\n"
+        );
+        fs::write(&script_path, cmd_body.as_bytes())
+            .map_err(|e| format!("Lỗi tạo script cập nhật: {e}"))?;
+
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", script_path.to_string_lossy().as_ref()]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
+            .map_err(|e| format!("Không chạy được trình cập nhật: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = cur_exe;
+        Err("Auto-update tự ghi đè hiện chỉ hỗ trợ Windows.".into())
+    }
+}
+
+pub fn compare_semver(a: &str, b: &str) -> Ordering {
+    let parse = |s: &str| -> [u32; 3] {
+        let clean = s.trim().trim_start_matches(['v', 'V']);
+        let mut out = [0u32; 3];
+        for (i, part) in clean.split('.').take(3).enumerate() {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            out[i] = digits.parse::<u32>().unwrap_or(0);
+        }
+        out
+    };
+    parse(a).cmp(&parse(b))
+}
+
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Không đọc được file kiểm tra SHA-256: {e}"))?;
+    Ok(sha256_hex(&bytes))
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (slot, word_bytes) in w.iter_mut().take(16).zip(chunk.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*word_bytes);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        let vals = [a, b, c, d, e, f, g, hh];
+        for (idx, v) in vals.into_iter().enumerate() {
+            h[idx] = h[idx].wrapping_add(v);
+        }
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{word:08x}");
+    }
+    hex
+}
+
+fn draw_brand_header_strip(
+    ui: &mut egui::Ui,
+    logo_tex: Option<&egui::TextureHandle>,
+    subtitle: &str,
+) {
+    let w = ui.available_width().max(320.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 52.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, COLOR_NAV_BG);
+
+    let cy = rect.center().y;
+    if let Some(tex) = logo_tex {
+        let logo_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 14.0, cy - 18.0),
+            Vec2::new(36.0, 36.0),
+        );
+        p.image(
+            tex.id(),
+            logo_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    let tx = rect.left() + 60.0;
+    p.text(
+        Pos2::new(tx, cy - 1.0),
+        Align2::LEFT_BOTTOM,
+        "CHIN HUEI DOOR STUDIO",
+        brand_font(14.0),
+        Color32::WHITE,
+    );
+    p.text(
+        Pos2::new(tx, cy + 2.0),
+        Align2::LEFT_TOP,
+        subtitle,
+        bold_font(9.5),
+        Color32::from_rgb(220, 224, 229),
+    );
+    p.hline(
+        rect.x_range(),
+        rect.bottom() - 1.0,
+        Stroke::new(2.0, COLOR_BRAND_RED),
+    );
+}
+
+pub fn draw_status_bar_badges(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    cloud: &mut CloudSyncState,
+) {
+    let (upd_text, upd_bg, upd_fg, upd_stroke) = match &cloud.update_status {
+        UpdateStatus::Available(info) => (
+            format!("Bản mới v{}", info.version),
+            COLOR_BRAND_RED,
+            Color32::WHITE,
+            COLOR_BRAND_RED,
+        ),
+        UpdateStatus::Downloading | UpdateStatus::Applying => (
+            "Đang cập nhật...".into(),
+            COLOR_PRIMARY_SOFT,
+            COLOR_PRIMARY_DARK,
+            COLOR_PRIMARY,
+        ),
+        UpdateStatus::Checking => (
+            format!("v{APP_VERSION}..."),
+            COLOR_PANEL,
+            COLOR_MUTED,
+            COLOR_LINE,
+        ),
+        _ => (
+            format!("v{APP_VERSION}"),
+            COLOR_PANEL,
+            COLOR_MUTED,
+            COLOR_LINE,
+        ),
+    };
+
+    let upd_btn = egui::Button::new(bold_text(upd_text, 10.5).color(upd_fg))
+        .fill(upd_bg)
+        .stroke(Stroke::new(1.0, upd_stroke))
+        .corner_radius(CornerRadius::same(4))
+        .min_size(Vec2::new(0.0, 18.0));
+    if ui
+        .add(upd_btn)
+        .on_hover_text("Bấm để kiểm tra License & Auto Update Cloudflare")
+        .clicked()
+    {
+        cloud.modal_open = true;
+        cloud.start_check_update(ctx);
+    }
+
+    let (lic_text, lic_bg, lic_fg, lic_stroke) = match &cloud.license_status {
+        LicenseStatus::Active { offline_grace: false } => {
+            let plan = cloud
+                .cached
+                .as_ref()
+                .map(|c| c.plan.to_uppercase())
+                .unwrap_or_else(|| "ACTIVE".into());
+            (
+                format!("License: {plan}"),
+                Color32::from_rgb(234, 248, 240),
+                COLOR_GOOD,
+                COLOR_GOOD,
+            )
+        }
+        LicenseStatus::Active { offline_grace: true } => (
+            "License: Offline".into(),
+            Color32::from_rgb(254, 243, 199),
+            Color32::from_rgb(180, 83, 9),
+            Color32::from_rgb(217, 119, 6),
+        ),
+        LicenseStatus::Checking => (
+            "License: Đang kiểm tra".into(),
+            COLOR_PRIMARY_SOFT,
+            COLOR_PRIMARY_DARK,
+            COLOR_PRIMARY,
+        ),
+        _ => (
+            "Chưa kích hoạt".into(),
+            Color32::from_rgb(254, 242, 242),
+            COLOR_DANGER,
+            COLOR_DANGER,
+        ),
+    };
+
+    let lic_btn = egui::Button::new(bold_text(lic_text, 10.5).color(lic_fg))
+        .fill(lic_bg)
+        .stroke(Stroke::new(1.0, lic_stroke))
+        .corner_radius(CornerRadius::same(4))
+        .min_size(Vec2::new(0.0, 18.0));
+    if ui
+        .add(lic_btn)
+        .on_hover_text("Quản lý License HWID & Phân quyền")
+        .clicked()
+    {
+        cloud.modal_open = true;
+    }
+}
+
+pub fn draw_license_gate_overlay(
+    ctx: &egui::Context,
+    cloud: &mut CloudSyncState,
+    logo_tex: Option<&egui::TextureHandle>,
+) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("chinhuei_license_gate_backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(38, 38, 38, 175));
+        });
+
+    let card_w = (screen.width() - 40.0).clamp(380.0, 520.0);
+    egui::Window::new("chinhuei_license_gate_win")
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(card_w, 0.0))
+        .frame(
+            egui::Frame::new()
+                .fill(COLOR_PANEL)
+                .stroke(Stroke::new(1.0, COLOR_LINE_DARK))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            draw_brand_header_strip(ui, logo_tex, "KÍCH HOẠT BẢN QUYỀN & BẢO MẬT HWID");
+            egui::Frame::new()
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        brand_text("KÍCH HOẠT LICENSE KEY", 14.5).color(COLOR_INK),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Phần mềm kết nối trực tiếp hệ thống bản quyền ChinHuei Cloudflare. Mỗi máy được định danh bằng HWID duy nhất.",
+                        )
+                        .size(12.0)
+                        .color(COLOR_MUTED),
+                    );
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text("Mã thiết bị (HWID):", 12.0).color(COLOR_INK));
+                        ui.label(
+                            RichText::new(&cloud.machine_hwid)
+                                .monospace()
+                                .size(12.0)
+                                .color(COLOR_PRIMARY_DARK),
+                        );
+                        if ui.add(mn_secondary_button("Copy", 11.0)).clicked() {
+                            ctx.copy_text(cloud.machine_hwid.clone());
+                            cloud.status_note = "Đã copy mã thiết bị HWID.".into();
+                            cloud.status_is_err = false;
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    ui.label(bold_text("License Key:", 12.0).color(COLOR_INK));
+                    let enter_pressed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut cloud.key_input)
+                                .hint_text("VD: CH-XXXX-XXXX-XXXX-XXXX")
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                    ui.add_space(10.0);
+                    let (msg_bg, msg_border, msg_fg) = if cloud.status_is_err {
+                        (
+                            Color32::from_rgb(254, 242, 242),
+                            COLOR_DANGER,
+                            COLOR_DANGER,
+                        )
+                    } else {
+                        (COLOR_PANEL_SUB, COLOR_LINE, COLOR_INK)
+                    };
+                    egui::Frame::new()
+                        .fill(msg_bg)
+                        .stroke(Stroke::new(1.0, msg_border))
+                        .corner_radius(5)
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(&cloud.status_note).size(12.0).color(msg_fg));
+                        });
+
+                    if let UpdateStatus::Available(info) = cloud.update_status.clone() {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                bold_text(format!("Có bản cập nhật mới v{}", info.version), 11.5)
+                                    .color(COLOR_BRAND_RED),
+                            );
+                            if ui.add(mn_secondary_button("Cập nhật ngay", 11.0)).clicked() {
+                                cloud.start_download_and_apply_update(ctx, info);
+                            }
+                        });
+                    }
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let cta_label = if cloud.busy_license {
+                            "ĐANG KÍCH HOẠT..."
+                        } else {
+                            "KÍCH HOẠT LICENSE"
+                        };
+                        let cta = egui::Button::new(brand_text(cta_label, 12.0).color(Color32::WHITE))
+                            .fill(COLOR_BRAND_RED)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(Vec2::new(170.0, 32.0));
+                        if (ui.add_enabled(!cloud.busy_license, cta).clicked() || enter_pressed)
+                            && !cloud.busy_license
+                        {
+                            cloud.start_activate(ctx);
+                        }
+
+                        if cloud.cached.is_some()
+                            && ui
+                                .add_enabled(
+                                    !cloud.busy_license,
+                                    mn_secondary_button("Thử xác thực lại", 12.0),
+                                )
+                                .clicked()
+                        {
+                            cloud.start_verify(ctx);
+                        }
+                    });
+                });
+        });
+}
+
+pub fn draw_license_update_modal(
+    ctx: &egui::Context,
+    cloud: &mut CloudSyncState,
+    logo_tex: Option<&egui::TextureHandle>,
+) {
+    let mut open = cloud.modal_open;
+    egui::Window::new("chinhuei_cloud_modal")
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .open(&mut open)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(520.0, 0.0))
+        .frame(
+            egui::Frame::new()
+                .fill(COLOR_PANEL)
+                .stroke(Stroke::new(1.0, COLOR_LINE_DARK))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            draw_brand_header_strip(ui, logo_tex, "BẢN QUYỀN & CẬP NHẬT TỰ ĐỘNG");
+            egui::Frame::new()
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+
+                    // License section
+                    ui.label(brand_text("THÔNG TIN LICENSE", 13.0).color(COLOR_INK));
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(COLOR_PANEL_SUB)
+                        .stroke(Stroke::new(1.0, COLOR_LINE))
+                        .corner_radius(6)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if let Some(c) = &cloud.cached {
+                                ui.horizontal(|ui| {
+                                    ui.label(bold_text("Key:", 12.0).color(COLOR_MUTED));
+                                    ui.label(RichText::new(&c.license_key).monospace().size(12.0));
+                                    if ui.add(mn_secondary_button("Copy", 10.5)).clicked() {
+                                        ctx.copy_text(c.license_key.clone());
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Gói: {} · Khách hàng: {} · Vai trò: {}",
+                                        c.plan.to_uppercase(),
+                                        if c.customer_name.is_empty() {
+                                            "-"
+                                        } else {
+                                            &c.customer_name
+                                        },
+                                        c.role.as_deref().unwrap_or("standard_client")
+                                    ))
+                                    .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Quyền: {} · Hạn: {}",
+                                        if c.permissions.is_empty() {
+                                            "Mặc định".into()
+                                        } else {
+                                            c.permissions.join(", ")
+                                        },
+                                        c.expires_at
+                                            .as_deref()
+                                            .map(|s| s.get(..10).unwrap_or(s))
+                                            .unwrap_or("Vĩnh viễn")
+                                    ))
+                                    .size(11.5)
+                                    .color(COLOR_MUTED),
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(bold_text("HWID:", 11.5).color(COLOR_MUTED));
+                                ui.label(
+                                    RichText::new(&cloud.machine_hwid)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(COLOR_PRIMARY_DARK),
+                                );
+                                if ui.add(mn_secondary_button("Copy HWID", 10.5)).clicked() {
+                                    ctx.copy_text(cloud.machine_hwid.clone());
+                                }
+                            });
+                            ui.label(
+                                RichText::new(&cloud.status_note)
+                                    .size(11.5)
+                                    .color(if cloud.status_is_err {
+                                        COLOR_DANGER
+                                    } else {
+                                        COLOR_GOOD
+                                    }),
+                            );
+                        });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !cloud.busy_license,
+                                mn_secondary_button("Xác thực lại", 11.5),
+                            )
+                            .clicked()
+                        {
+                            cloud.start_verify(ctx);
+                        }
+                        if ui
+                            .add_enabled(
+                                !cloud.busy_license && cloud.cached.is_some(),
+                                egui::Button::new(
+                                    bold_text("Hủy kích hoạt máy này", 11.5).color(COLOR_DANGER),
+                                )
+                                .fill(COLOR_PANEL)
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(252, 165, 165)))
+                                .corner_radius(CornerRadius::same(5)),
+                            )
+                            .clicked()
+                        {
+                            cloud.start_deactivate(ctx);
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // Auto Update section
+                    ui.label(brand_text("CẬP NHẬT TỰ ĐỘNG (CLOUDFLARE R2)", 13.0).color(COLOR_INK));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Phiên bản hiện tại: v{APP_VERSION}"))
+                            .size(12.0)
+                            .color(COLOR_INK),
+                    );
+                    match cloud.update_status.clone() {
+                        UpdateStatus::Idle | UpdateStatus::Checking => {
+                            ui.label(
+                                RichText::new("Đang kiểm tra bản cập nhật trên Cloudflare R2...")
+                                    .size(12.0)
+                                    .color(COLOR_MUTED),
+                            );
+                        }
+                        UpdateStatus::UpToDate => {
+                            ui.label(
+                                RichText::new("Bạn đang sử dụng phiên bản mới nhất.")
+                                    .size(12.0)
+                                    .color(COLOR_GOOD),
+                            );
+                        }
+                        UpdateStatus::Available(info) => {
+                            let mb = info.file_size as f64 / (1024.0 * 1024.0);
+                            let mand = if info.is_mandatory { " [Bắt buộc]" } else { "" };
+                            ui.label(
+                                bold_text(
+                                    format!("Có bản mới: v{} ({mb:.2} MB){mand}", info.version),
+                                    12.5,
+                                )
+                                .color(COLOR_BRAND_RED),
+                            );
+                            if !info.release_notes.is_empty() {
+                                ui.label(
+                                    RichText::new(&info.release_notes)
+                                        .size(11.5)
+                                        .color(COLOR_MUTED),
+                                );
+                            }
+                            ui.add_space(6.0);
+                            let btn = egui::Button::new(
+                                brand_text("TẢI & CẬP NHẬT NGAY", 11.5).color(Color32::WHITE),
+                            )
+                            .fill(COLOR_BRAND_RED)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(5));
+                            if ui.add(btn).clicked() {
+                                cloud.start_download_and_apply_update(ctx, info);
+                            }
+                        }
+                        UpdateStatus::Downloading => {
+                            ui.label(
+                                bold_text("Đang tải bản cập nhật và kiểm tra SHA-256...", 12.0)
+                                    .color(COLOR_PRIMARY_DARK),
+                            );
+                        }
+                        UpdateStatus::Applying => {
+                            ui.label(
+                                bold_text("Đang khởi động lại để hoàn tất cập nhật...", 12.0)
+                                    .color(COLOR_GOOD),
+                            );
+                        }
+                        UpdateStatus::Error(e) => {
+                            ui.label(RichText::new(e).size(12.0).color(COLOR_DANGER));
+                        }
+                    }
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let checking = matches!(
+                            cloud.update_status,
+                            UpdateStatus::Checking
+                                | UpdateStatus::Downloading
+                                | UpdateStatus::Applying
+                        );
+                        if ui
+                            .add_enabled(
+                                !checking,
+                                mn_secondary_button("Kiểm tra cập nhật", 11.5),
+                            )
+                            .clicked()
+                        {
+                            cloud.start_check_update(ctx);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(mn_secondary_button("Đóng", 12.0)).clicked() {
+                                cloud.modal_open = false;
+                            }
+                        });
+                    });
+                });
+        });
+    if !open {
+        cloud.modal_open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn semver_comparison_works() {
+        assert_eq!(compare_semver("0.1.0", "0.1.0"), Ordering::Equal);
+        assert_eq!(compare_semver("0.2.0", "0.1.9"), Ordering::Greater);
+        assert_eq!(compare_semver("v1.0.0", "0.9.9"), Ordering::Greater);
+        assert_eq!(compare_semver("0.1.0", "0.1.1"), Ordering::Less);
+    }
+
+    #[test]
+    fn license_path_is_isolated_from_mn_class() {
+        let path = license_file_path();
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        assert!(lower.contains("chinhuei_door_studio"));
+        assert!(!lower.contains("mn_class"));
+        assert!(!lower.contains("mn_door"));
+    }
+
+    #[test]
+    fn offline_grace_respects_hwid_and_window() {
+        let cached = CachedLicense {
+            api_base: DEFAULT_API_BASE.into(),
+            license_key: "CH-AAAA-BBBB-CCCC-DDDD".into(),
+            machine_hwid: "CH-HWID-1234567890ABCDEF".into(),
+            plan: "pro".into(),
+            customer_name: "Test".into(),
+            role: None,
+            permissions: vec!["app.use".into()],
+            expires_at: None,
+            proof: "sig".into(),
+            verified_at_unix: 1_000_000,
+        };
+        assert!(is_offline_grace_valid(
+            &cached,
+            "CH-HWID-1234567890ABCDEF",
+            1_000_000 + OFFLINE_GRACE_SECS
+        ));
+        assert!(!is_offline_grace_valid(
+            &cached,
+            "CH-HWID-1234567890ABCDEF",
+            1_000_000 + OFFLINE_GRACE_SECS + 1
+        ));
+        assert!(!is_offline_grace_valid(
+            &cached,
+            "CH-HWID-OTHER",
+            1_000_000 + 10
+        ));
+    }
+}
