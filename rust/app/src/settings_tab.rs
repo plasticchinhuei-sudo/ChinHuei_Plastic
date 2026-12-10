@@ -27,6 +27,7 @@ pub enum CncSubTab {
     Tools,
     HeaderFooter,
     Labels,
+    WorkflowSync,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -942,11 +943,14 @@ fn draw_cnc_modals(
     }
 }
 
+pub type WorkflowSettingsDrawer<'a> = &'a mut dyn FnMut(&mut egui::Ui, &mut StudioState);
+
 fn draw_cnc_page(
     ui: &mut egui::Ui,
     studio: &mut StudioState,
     ng: &mut NestingGcodeState,
     cfg_ui: &mut SettingsTabState,
+    mut wf_drawer: Option<WorkflowSettingsDrawer<'_>>,
 ) {
     let page_w = ui.available_width();
     draw_card_title_bar(ui, page_w, "Cài Đặt CNC");
@@ -1130,11 +1134,15 @@ fn draw_cnc_page(
                     ui.spacing_mut().item_spacing.y = 0.0;
 
                     ui.horizontal(|ui| {
-                        for (st, lbl, tab_w) in [
+                        let mut tabs: Vec<(CncSubTab, &str, f32)> = vec![
                             (CncSubTab::Tools, "Dao cụ", 78.0_f32),
                             (CncSubTab::HeaderFooter, "Header & Footer", 128.0_f32),
                             (CncSubTab::Labels, "Tem Nhãn", 96.0_f32),
-                        ] {
+                        ];
+                        if wf_drawer.is_some() {
+                            tabs.push((CncSubTab::WorkflowSync, "Đồng bộ Quy trình", 136.0_f32));
+                        }
+                        for (st, lbl, tab_w) in tabs {
                             let act = cfg_ui.cnc_sub_tab == st;
                             let (tab_rect, resp) =
                                 ui.allocate_exact_size(egui::vec2(tab_w, 30.0), Sense::click());
@@ -1315,6 +1323,11 @@ fn draw_cnc_page(
                                                 );
                                             }
                                             CncSubTab::Labels => {}
+                                            CncSubTab::WorkflowSync => {
+                                                if let Some(drawer) = wf_drawer.as_mut() {
+                                                    drawer(ui, studio);
+                                                }
+                                            }
                                         }
 
                                         if changed {
@@ -2281,6 +2294,14 @@ fn draw_label_designer_inline(
                                                                                 "{dimensions}",
                                                                                 "+ Kích Thước",
                                                                             ),
+                                                                            (
+                                                                                "{order_code}",
+                                                                                "+ Mã Đơn",
+                                                                            ),
+                                                                            (
+                                                                                "{work_item_qr}",
+                                                                                "+ QR Đơn",
+                                                                            ),
                                                                         ] {
                                                                             if ui
                                                                                 .small_button(lbl)
@@ -3015,11 +3036,12 @@ fn draw_label_designer_inline(
     }
 }
 
-pub fn draw_settings_tab(
+pub fn draw_settings_tab_with_workflow(
     ui: &mut egui::Ui,
     studio: &mut StudioState,
     ng: &mut NestingGcodeState,
     cfg_ui: &mut SettingsTabState,
+    wf_drawer: Option<WorkflowSettingsDrawer<'_>>,
 ) {
     let ctx = ui.ctx().clone();
 
@@ -3031,8 +3053,18 @@ pub fn draw_settings_tab(
         )
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            draw_cnc_page(ui, studio, ng, cfg_ui);
+            draw_cnc_page(ui, studio, ng, cfg_ui, wf_drawer);
         });
 
     draw_cnc_modals(&ctx, studio, ng, cfg_ui);
+}
+
+#[allow(dead_code)]
+pub fn draw_settings_tab(
+    ui: &mut egui::Ui,
+    studio: &mut StudioState,
+    ng: &mut NestingGcodeState,
+    cfg_ui: &mut SettingsTabState,
+) {
+    draw_settings_tab_with_workflow(ui, studio, ng, cfg_ui, None);
 }

@@ -1,0 +1,24 @@
+[package]
+name = "chinhuei_workflow_server"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "wasmbind"] }
+hex = "0.4"
+hmac = "0.12"
+js-sys = "0.3"
+mn_sql_protocol = { package = "mn-sql-protocol", path = "../../../rust/mn-sql-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+url = "2"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Crypto", "SubtleCrypto", "CryptoKey", "Window", "WorkerGlobalScope"] }
+worker = { version = "0.9.0", features = ["d1"] }

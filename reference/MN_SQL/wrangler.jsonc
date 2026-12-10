@@ -1,0 +1,51 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mn-sql-api",
+  "main": "crates/mn_sql_server/build/worker/shim.mjs",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "mocnguyenclass.vn/MN_Sql*", "zone_name": "mocnguyenclass.vn" },
+    { "pattern": "www.mocnguyenclass.vn/MN_Sql*", "zone_name": "mocnguyenclass.vn" }
+  ],
+  "build": {
+    "command": "worker-build --release",
+    "cwd": "crates/mn_sql_server"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mn-sql-db",
+      "database_id": "60c646af-fb03-4064-99ab-9e4ab2b42732",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MN_SQL_SYNC_HUB",
+        "class_name": "MnSqlSyncHubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MnSqlSyncHubDO"]
+    }
+  ],
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "GOOGLE_CLIENT_ID": "681909314287-s84ei2dogvv5l8331miaagt11a6csl0k.apps.googleusercontent.com",
+    "BOOTSTRAP_ADMIN_EMAIL": "ntoan.pham@gmail.com"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

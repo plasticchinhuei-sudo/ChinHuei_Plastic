@@ -3,7 +3,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CHIN HUEI Door Studio — Quản Trị Cloudflare</title>
+  <title>CHIN HUEI Door Studio — Quản Trị Server</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700&display=swap" rel="stylesheet" />
@@ -257,11 +257,11 @@ export const ADMIN_HTML = `<!DOCTYPE html>
   <div id="loginView" class="login-wrap">
     <div class="login-head">
       <div style="font-family:Montserrat,sans-serif;font-weight:700;font-size:15px;">CHIN HUEI DOOR STUDIO</div>
-      <div style="font-size:11.5px;color:#d1d5db;margin-top:2px;">Cổng Quản Trị Cloudflare Độc Lập (D1 · R2 · License · RBAC)</div>
+      <div style="font-size:11.5px;color:#d1d5db;margin-top:2px;">Cổng Quản Trị Server Độc Lập (Cơ sở dữ liệu · Lưu trữ · License · RBAC)</div>
     </div>
     <div class="login-body">
       <label for="adminKeyInput">Mã Quản Trị (ADMIN_API_KEY)</label>
-      <input id="adminKeyInput" type="password" placeholder="Nhập ADMIN_API_KEY trong cloudflare/.env" />
+      <input id="adminKeyInput" type="password" placeholder="Nhập Mã Quản Trị (ADMIN_API_KEY)" />
       <div style="margin-top:12px;display:flex;justify-content:flex-end;">
         <button id="loginBtn" class="btn btn-red" type="button">Đăng nhập quản trị</button>
       </div>
@@ -273,15 +273,17 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div class="brand-box">
         <div class="brand-title">CHIN HUEI</div>
-        <div class="brand-sub">CLOUDFLARE ADMIN</div>
+        <div class="brand-sub">SERVER ADMIN</div>
       </div>
       <nav class="nav-tabs">
         <button class="nav-tab active" data-tab="licenses">1. Cấp Key &amp; License</button>
         <button class="nav-tab" data-tab="rbac">2. Tài Khoản &amp; Phân Quyền</button>
-        <button class="nav-tab" data-tab="releases">3. Auto Update (R2)</button>
+        <button class="nav-tab" data-tab="releases">3. Auto Update (Server)</button>
         <button class="nav-tab" data-tab="audit">4. Nhật Ký</button>
       </nav>
       <div class="top-actions">
+        <a class="btn btn-sm" href="/orders" target="_blank">Web Lên Đơn (/orders)</a>
+        <a class="btn btn-sm" href="/register" target="_blank">Trang Đăng Ký (/register)</a>
         <button id="refreshBtn" class="btn btn-sm" type="button">Làm mới</button>
         <button id="logoutBtn" class="btn btn-sm btn-danger" type="button">Thoát</button>
       </div>
@@ -368,8 +370,8 @@ export const ADMIN_HTML = `<!DOCTYPE html>
           <h2 class="card-title">Tạo Tài Khoản Vận Hành</h2>
           <form id="userForm" class="grid-form">
             <div>
-              <label>Email</label>
-              <input id="uEmail" type="email" required placeholder="user@chinhueiplastic.com.vn" />
+              <label>Tài khoản (ID / Email)</label>
+              <input id="uEmail" type="text" required minlength="3" placeholder="VD: admin, nv01 hoặc email@..." />
             </div>
             <div>
               <label>Họ tên</label>
@@ -381,7 +383,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
             </div>
             <div>
               <label>Mật khẩu</label>
-              <input id="uPass" type="password" required minlength="6" placeholder="Tối thiểu 6 ký tự" />
+              <input id="uPass" type="password" required minlength="4" placeholder="Tối thiểu 4 ký tự" />
             </div>
             <div>
               <label>Vai trò</label>
@@ -399,7 +401,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
             <thead>
               <tr>
                 <th>ID</th>
-                <th>Email</th>
+                <th>Tài khoản (ID / Email)</th>
                 <th>Họ tên / SĐT</th>
                 <th>Vai trò</th>
                 <th>Trạng thái</th>
@@ -414,9 +416,9 @@ export const ADMIN_HTML = `<!DOCTYPE html>
       <!-- TAB 3: AUTO UPDATE -->
       <section id="tab-releases" class="hidden">
         <div class="card">
-          <h2 class="card-title">Danh Sách Phiên Bản Auto Update (Cloudflare R2)</h2>
+          <h2 class="card-title">Danh Sách Phiên Bản Auto Update (Server)</h2>
           <p style="margin:0 0 12px 0;color:var(--muted);">
-            Dùng script <span class="mono">cloudflare\\publish_release.ps1</span> trên PC để đóng gói, tính SHA-256, đẩy <span class="mono">.exe</span> lên R2 và công bố phiên bản mới.
+            Dùng công cụ phát hành nội bộ trên PC để đóng gói, tính SHA-256, tải <span class="mono">.exe</span> lên Server và công bố phiên bản mới.
           </p>
           <table>
             <thead>
@@ -426,7 +428,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
                 <th>SHA-256 / Size</th>
                 <th>Ghi chú</th>
                 <th>Phát hành</th>
-                <th>Tải từ R2</th>
+                <th>Tải từ Server</th>
               </tr>
             </thead>
             <tbody id="releasesBody"></tbody>
@@ -590,7 +592,10 @@ export const ADMIN_HTML = `<!DOCTYPE html>
             '<td><strong>' + esc(u.full_name) + '</strong><br><small style="color:var(--muted)">' + esc(u.phone) + '</small></td>' +
             '<td><select id="ur-' + u.id + '">' + roleOpts + '</select></td>' +
             '<td><select id="us-' + u.id + '">' + stOpts + '</select></td>' +
-            '<td><button class="btn btn-sm btn-navy" onclick="window.__saveUser(' + u.id + ')">Lưu</button></td>' +
+            '<td>' +
+              '<button class="btn btn-sm btn-navy" onclick="window.__saveUser(' + u.id + ')">Lưu</button> ' +
+              '<button class="btn btn-sm" onclick="window.__resetPass(' + u.id + ')">Đổi Pass</button>' +
+            '</td>' +
           '</tr>';
         }).join('') || '<tr><td colspan="6" style="color:var(--muted);">Chưa có tài khoản nào.</td></tr>';
 
@@ -616,7 +621,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
               (rel.setup_r2_key ? '<a class="btn btn-sm" href="/api/v1/update/download/' + encodeURIComponent(rel.version) + '/setup">Tải Setup</a>' : '') +
             '</td>' +
           '</tr>';
-        }).join('') || '<tr><td colspan="6" style="color:var(--muted);">Chưa có bản cập nhật nào trên R2.</td></tr>';
+        }).join('') || '<tr><td colspan="6" style="color:var(--muted);">Chưa có bản cập nhật nào trên Server.</td></tr>';
 
         // Render Audit
         el('auditBody').innerHTML = d.audit.map(function (a) {
@@ -664,6 +669,15 @@ export const ADMIN_HTML = `<!DOCTYPE html>
           await api('/api/v1/admin/users/' + userId, { method: 'PATCH', body: { role_id: role_id, status: status } });
           toast('Đã cập nhật tài khoản #' + userId);
           await loadAll();
+        } catch (e) { toast(e.message, true); }
+      };
+      window.__resetPass = async function (userId) {
+        var newPass = prompt('Nhập mật khẩu mới cho tài khoản #' + userId + ' (tối thiểu 4 ký tự):');
+        if (!newPass) return;
+        if (newPass.length < 4) { toast('Mật khẩu phải >= 4 ký tự', true); return; }
+        try {
+          await api('/api/v1/admin/users/' + userId, { method: 'PATCH', body: { password: newPass } });
+          toast('Đã đổi mật khẩu cho tài khoản #' + userId);
         } catch (e) { toast(e.message, true); }
       };
       window.__toggleRelease = async function (relId, pub) {

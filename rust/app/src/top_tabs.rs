@@ -172,6 +172,7 @@ pub fn draw_top_tab_bar(
     }
 }
 
+#[allow(dead_code)]
 pub fn draw_empty_tab_view(ui: &mut egui::Ui, tab: AppTab) {
     let avail = ui.available_size();
     let card_outer_w = (avail.x - 48.0).clamp(280.0, 540.0);

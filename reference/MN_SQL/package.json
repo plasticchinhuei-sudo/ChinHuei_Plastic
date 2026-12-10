@@ -1,0 +1,19 @@
+{
+  "name": "mn_sql",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy:dry": "wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply mn-sql-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply mn-sql-db --remote"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}

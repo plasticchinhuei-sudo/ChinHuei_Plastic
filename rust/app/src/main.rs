@@ -6,6 +6,9 @@ mod cloud_sync;
 mod fonts;
 mod job_modal;
 mod nesting_gcode_tab;
+#[cfg(feature = "mn-sql")]
+mod order_workflow_tab;
+mod orders_tab;
 mod panels;
 mod section_canvas;
 mod settings_tab;
@@ -16,17 +19,24 @@ use crate::cloud_sync::{
     CloudSyncState, draw_license_gate_overlay, draw_license_update_modal, draw_status_bar_badges,
 };
 
+#[cfg(feature = "mn-sql")]
+use crate::fonts::{mn_primary_button, mn_secondary_button};
 use crate::fonts::{
-    COLOR_BG, COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_NAV_BG,
-    COLOR_PANEL, COLOR_PANEL_SUB, find_available_vn_font, install_fonts_and_style,
+    COLOR_DANGER, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_NAV_BG, COLOR_PANEL,
+    COLOR_PANEL_SUB, find_available_vn_font, install_fonts_and_style,
 };
 use crate::job_modal::show_job_assign_modal;
 use crate::nesting_gcode_tab::{NestingGcodeState, NestingSubTab, draw_nesting_gcode_tab};
+#[cfg(feature = "mn-sql")]
+use crate::order_workflow_tab::{
+    OrderWorkflowState, draw_order_workflow_tab, draw_workflow_sync_settings,
+};
+use crate::orders_tab::{CloudOrderState, draw_orders_tab};
 use crate::panels::{draw_left_panel, draw_right_panel};
 use crate::section_canvas::draw_composite_section_panel;
-use crate::settings_tab::{SettingsTabState, draw_settings_tab};
+use crate::settings_tab::{SettingsTabState, draw_settings_tab_with_workflow};
 use crate::state::{AppTab, StudioState};
-use crate::top_tabs::{draw_empty_tab_view, draw_top_tab_bar};
+use crate::top_tabs::draw_top_tab_bar;
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, Vec2};
 use mn_builder_export::{
     build_door_geometry,
@@ -41,12 +51,24 @@ use std::sync::Arc;
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/chinhuei_logo.png");
 
+#[cfg(feature = "mn-sql")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrderSubTab {
+    WebOrders,
+    Workflow7Steps,
+}
+
 struct MnDoorApp {
     state: StudioState,
     nesting: NestingGcodeState,
     settings: SettingsTabState,
     logo_tex: Option<egui::TextureHandle>,
     cloud: CloudSyncState,
+    orders: CloudOrderState,
+    #[cfg(feature = "mn-sql")]
+    order_sub_tab: OrderSubTab,
+    #[cfg(feature = "mn-sql")]
+    workflow: OrderWorkflowState,
 }
 
 impl MnDoorApp {
@@ -65,6 +87,11 @@ impl MnDoorApp {
             settings: SettingsTabState::new(loaded_settings.label_settings, note),
             logo_tex,
             cloud,
+            orders: CloudOrderState::new(),
+            #[cfg(feature = "mn-sql")]
+            order_sub_tab: OrderSubTab::WebOrders,
+            #[cfg(feature = "mn-sql")]
+            workflow: OrderWorkflowState::load_initial(),
         }
     }
 }
@@ -78,6 +105,33 @@ impl eframe::App for MnDoorApp {
             return;
         }
         self.state.allow_gcode_export = self.cloud.has_permission("gcode.export");
+        self.orders.poll(&ctx, &self.cloud, &mut self.state);
+        #[cfg(not(feature = "mn-sql"))]
+        {
+            self.nesting.active_order_summary = self.orders.active_order_badge();
+        }
+        #[cfg(feature = "mn-sql")]
+        {
+            self.workflow.poll(&ctx, &mut self.state);
+            self.nesting.active_order_summary = match self.order_sub_tab {
+                OrderSubTab::WebOrders => self
+                    .orders
+                    .active_order_badge()
+                    .or_else(|| self.workflow.active_order_badge()),
+                OrderSubTab::Workflow7Steps => self
+                    .workflow
+                    .active_order_badge()
+                    .or_else(|| self.orders.active_order_badge()),
+            };
+            if self.nesting.sync_cnc_to_order_requested {
+                self.nesting.sync_cnc_to_order_requested = false;
+                let sheets = self.nesting.last_exported_sheet_count;
+                let pieces = self.nesting.total_queue_pieces();
+                let files = self.nesting.last_exported_nc_files.clone();
+                self.workflow
+                    .record_cnc_export_for_active_order(&mut self.state, sheets, pieces, files);
+            }
+        }
 
         egui::Panel::top("top_app_tabs_bar")
             .frame(
@@ -98,7 +152,15 @@ impl eframe::App for MnDoorApp {
             )
             .exact_size(26.0)
             .show(ui, |ui| {
-                draw_bottom_status_bar(ui, &ctx, &self.state, &self.nesting, &mut self.cloud);
+                draw_bottom_status_bar(
+                    ui,
+                    &ctx,
+                    &self.state,
+                    &self.nesting,
+                    &mut self.cloud,
+                    #[cfg(feature = "mn-sql")]
+                    &self.workflow,
+                );
             })
             .response;
         ui.painter().hline(
@@ -186,18 +248,91 @@ impl eframe::App for MnDoorApp {
                 draw_nesting_gcode_tab(ui, &mut self.state, &mut self.nesting);
             }
             AppTab::Settings => {
-                draw_settings_tab(ui, &mut self.state, &mut self.nesting, &mut self.settings);
+                #[cfg(feature = "mn-sql")]
+                {
+                    let wf = &mut self.workflow;
+                    let mut drawer = |ui: &mut egui::Ui, studio: &mut StudioState| {
+                        draw_workflow_sync_settings(ui, studio, wf);
+                    };
+                    draw_settings_tab_with_workflow(
+                        ui,
+                        &mut self.state,
+                        &mut self.nesting,
+                        &mut self.settings,
+                        Some(&mut drawer),
+                    );
+                }
+                #[cfg(not(feature = "mn-sql"))]
+                draw_settings_tab_with_workflow(
+                    ui,
+                    &mut self.state,
+                    &mut self.nesting,
+                    &mut self.settings,
+                    None,
+                );
             }
-            other_tab => {
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::new()
-                            .fill(COLOR_BG)
-                            .inner_margin(egui::Margin::same(0)),
-                    )
-                    .show(ui, |ui| {
-                        draw_empty_tab_view(ui, other_tab);
-                    });
+            AppTab::OrderInfo => {
+                #[cfg(feature = "mn-sql")]
+                {
+                    egui::Panel::top("order_info_subtabs")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(COLOR_PANEL_SUB)
+                                .stroke(Stroke::new(1.0, COLOR_LINE))
+                                .inner_margin(egui::Margin::symmetric(12, 6)),
+                        )
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let web_active = self.order_sub_tab == OrderSubTab::WebOrders;
+                                let web_btn = if web_active {
+                                    mn_primary_button("Đơn Hàng (Web & Server)", 12.0)
+                                } else {
+                                    mn_secondary_button("Đơn Hàng (Web & Server)", 12.0)
+                                };
+                                if ui.add(web_btn).clicked() {
+                                    self.order_sub_tab = OrderSubTab::WebOrders;
+                                }
+
+                                let wf_active = self.order_sub_tab == OrderSubTab::Workflow7Steps;
+                                let wf_btn = if wf_active {
+                                    mn_primary_button("Quy trình 7 bước (MN_SQL)", 12.0)
+                                } else {
+                                    mn_secondary_button("Quy trình 7 bước (MN_SQL)", 12.0)
+                                };
+                                if ui.add(wf_btn).clicked() {
+                                    self.order_sub_tab = OrderSubTab::Workflow7Steps;
+                                }
+                            });
+                        });
+                    match self.order_sub_tab {
+                        OrderSubTab::WebOrders => {
+                            draw_orders_tab(
+                                ui,
+                                &mut self.state,
+                                &mut self.nesting,
+                                &self.cloud,
+                                &mut self.orders,
+                            );
+                        }
+                        OrderSubTab::Workflow7Steps => {
+                            draw_order_workflow_tab(
+                                ui,
+                                &mut self.state,
+                                &mut self.nesting,
+                                &mut self.workflow,
+                            );
+                        }
+                    }
+                }
+                #[cfg(not(feature = "mn-sql"))]
+                draw_orders_tab(
+                    ui,
+                    &mut self.state,
+                    &mut self.nesting,
+                    &self.cloud,
+                    &mut self.orders,
+                );
             }
         }
 
@@ -257,7 +392,7 @@ fn status_bar_guide_text(state: &StudioState, nesting: &NestingGcodeState) -> St
             "Cài Đặt CNC & Tem Nhãn | Chọn máy CNC bên trái | Chỉnh Dao cụ, Header & Footer hoặc Tem Nhãn | Bấm 'Lưu' để đồng bộ Public SSOT".into()
         }
         AppTab::OrderInfo => {
-            "Thông Tin Đơn Hàng | Chuyển sang Tab 'Sản xuất' để thiết kế cánh cửa và bấm 'Thêm Cánh' đưa vào Nesting & Gcode".into()
+            "Thông Tin Đơn Hàng & Quy Trình MN_SQL (ChinHuei Composite) | Tạo đơn -> Thiết kế mẫu ở Tab 'Sản xuất' -> Đẩy sang 'Nesting & Gcode'".into()
         }
     }
 }
@@ -268,6 +403,7 @@ fn draw_bottom_status_bar(
     state: &StudioState,
     nesting: &NestingGcodeState,
     cloud: &mut CloudSyncState,
+    #[cfg(feature = "mn-sql")] workflow: &OrderWorkflowState,
 ) {
     let bar_w = ui.available_width().max(240.0);
     ui.set_min_width(bar_w);
@@ -312,6 +448,14 @@ fn draw_bottom_status_bar(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             draw_status_bar_badges(ui, ctx, cloud);
+            #[cfg(feature = "mn-sql")]
+            {
+                let (sync_txt, sync_col) = workflow.sync_status_badge();
+                ui.label(egui::RichText::new(sync_txt).size(11.0).color(sync_col));
+                if let Some(ord_txt) = workflow.active_order_badge() {
+                    ui.label(egui::RichText::new(ord_txt).size(11.0).color(COLOR_INK));
+                }
+            }
             ui.label(egui::RichText::new(badge_txt).size(11.0).color(COLOR_MUTED));
         });
     });

@@ -785,3 +785,28 @@ pub fn load_public_mn_gcode_labels() -> Option<LabelSettingsStore> {
     store.ensure_non_empty();
     Some(store)
 }
+
+/// Expands QR label placeholders (`{sheet_id}`, `{part_id}`, `{part_name}`, `{dimensions}`,
+/// `{order_code}`, `{work_item_qr}`) while preserving the default `{sheet_id}_{part_id}` format.
+pub fn resolve_qr_content_placeholders(
+    template: &str,
+    sheet_id: &str,
+    part_id: &str,
+    part_name: &str,
+    dimensions: &str,
+    order_code: Option<&str>,
+    work_item_qr: Option<&str>,
+) -> String {
+    let raw = if template.trim().is_empty() {
+        "{sheet_id}_{part_id}"
+    } else {
+        template
+    };
+    raw.replace("{sheet_id}", sheet_id)
+        .replace("{part_id}", part_id)
+        .replace("{part_name}", part_name)
+        .replace("{dimensions}", dimensions)
+        .replace("{order_code}", order_code.unwrap_or(""))
+        .replace("{work_item_qr}", work_item_qr.unwrap_or(""))
+}
+

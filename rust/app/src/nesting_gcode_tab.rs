@@ -96,6 +96,11 @@ pub struct NestingGcodeState {
     pub sim_progress: f32,
     pub sim_speed: f32,
     last_frame_time: Option<Instant>,
+
+    pub last_exported_nc_files: Vec<String>,
+    pub last_exported_sheet_count: usize,
+    pub active_order_summary: Option<String>,
+    pub sync_cnc_to_order_requested: bool,
 }
 
 impl NestingGcodeState {
@@ -147,6 +152,10 @@ impl NestingGcodeState {
             sim_progress: 1.0,
             sim_speed: 3.0,
             last_frame_time: None,
+            last_exported_nc_files: Vec::new(),
+            last_exported_sheet_count: 0,
+            active_order_summary: None,
+            sync_cnc_to_order_requested: false,
         }
     }
 
@@ -566,8 +575,11 @@ impl NestingGcodeState {
 
         let profile = self.active_profile().clone();
         let mut written = 0usize;
+        let mut exported_names = Vec::new();
+        let mut exported_sheets = 0usize;
         for layout in &res.layouts {
             for sheet in &layout.sheets {
+                exported_sheets += 1;
                 let plan_top = build_sheet_toolpath_for_side(
                     layout,
                     sheet,
@@ -582,6 +594,7 @@ impl NestingGcodeState {
                     studio.notify(format!("Lỗi ghi {fname_top}: {e}"), true);
                     return;
                 }
+                exported_names.push(fname_top);
                 written += 1;
 
                 if sheet_has_bottom_side(sheet) {
@@ -600,11 +613,14 @@ impl NestingGcodeState {
                             studio.notify(format!("Lỗi ghi {fname_bot}: {e}"), true);
                             return;
                         }
+                        exported_names.push(fname_bot);
                         written += 1;
                     }
                 }
             }
         }
+        self.last_exported_nc_files = exported_names;
+        self.last_exported_sheet_count = exported_sheets;
         studio.notify(
             format!("Đã xuất {written} file G-code (.nc) vào {}", folder.display()),
             false,
@@ -633,6 +649,24 @@ impl NestingGcodeState {
 
     pub fn total_queue_pieces(&self) -> usize {
         self.queue.iter().map(|q| q.qty).sum()
+    }
+
+    #[allow(dead_code)]
+    pub fn add_template_to_queue(
+        &mut self,
+        studio: &mut StudioState,
+        tpl: &mn_door_model::DoorTemplate,
+        material: &str,
+        qty: usize,
+    ) {
+        let mut resolved = tpl.clone();
+        mn_door_model::apply_formulas_to_template(&mut resolved);
+        let id = format!("door_{}", self.next_queue_seq);
+        self.next_queue_seq += 1;
+        let item = DoorQueueItem::from_template(id, &resolved, material.to_string(), qty.max(1));
+        self.queue.push(item);
+        self.plan_dirty = true;
+        self.sync_layer_jobs(studio);
     }
 
     pub fn add_door_from_studio(&mut self, studio: &mut StudioState) {
@@ -903,6 +937,24 @@ fn draw_left_queue_panel(
                 .clicked()
             {
                 ng.export_all_gcode(studio);
+            }
+
+            if let Some(order_lbl) = ng.active_order_summary.clone() {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(order_lbl)
+                        .size(10.5)
+                        .color(COLOR_MUTED),
+                );
+                if ui
+                    .add_sized(
+                        [inner_w, 26.0],
+                        mn_secondary_button("Cập nhật hoàn thành B3 (CNC)", 11.0),
+                    )
+                    .clicked()
+                {
+                    ng.sync_cnc_to_order_requested = true;
+                }
             }
         });
 }

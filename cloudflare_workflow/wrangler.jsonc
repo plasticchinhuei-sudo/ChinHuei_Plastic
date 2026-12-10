@@ -1,0 +1,52 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chinhuei-workflow-api",
+  "account_id": "fb45ceed52285b8cfb4e7b83b44dd45c",
+  "main": "crates/chinhuei_workflow_server/build/worker/shim.mjs",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "build": {
+    "command": "worker-build --release",
+    "cwd": "crates/chinhuei_workflow_server"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chinhuei-workflow-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHINHUEI_SYNC_HUB",
+        "class_name": "ChinHueiSyncHubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChinHueiSyncHubDO"]
+    }
+  ],
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "APP_NAME": "CHIN HUEI Composite Workflow",
+    "GOOGLE_CLIENT_ID": "REPLACE_WITH_CHINHUEI_GOOGLE_CLIENT_ID",
+    "BOOTSTRAP_ADMIN_EMAIL": "admin@chinhuei.vn",
+    "TEST_ADMIN_LOGIN_ENABLED": "true",
+    "TEST_ADMIN_USERNAME": "admin",
+    "TEST_ADMIN_PASSWORD": "admin"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

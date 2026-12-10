@@ -8,6 +8,10 @@ publish = false
 name = "ChinHuei_Door_Studio"
 path = "src/main.rs"
 
+[features]
+default = ["mn-sql"]
+mn-sql = ["dep:mn-sql-module", "dep:mn-sql-protocol"]
+
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -17,6 +21,8 @@ mn-door-model = { path = "../mn-door-model" }
 mn-formula-rs = { path = "../mn-formula-rs" }
 mn-gcode-engine = { path = "../mn-gcode-engine" }
 mn-nesting-engine = { path = "../mn-nesting-engine" }
+mn-sql-module = { path = "../mn-sql-module", optional = true }
+mn-sql-protocol = { path = "../mn-sql-protocol", optional = true }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

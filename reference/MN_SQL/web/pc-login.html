@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MN_SQL — Đăng nhập Gmail cho App PC / SketchUp</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="container">
+    <section class="card auth-box">
+      <h2>Đăng nhập Gmail cho Ứng dụng PC / SketchUp</h2>
+      <p id="brokerInfo" class="muted">Đang kiểm tra tham số kết nối PKCE...</p>
+      <div id="googleBrokerHost" style="margin: 16px 0"></div>
+      <div id="brokerStatus" class="muted"></div>
+    </section>
+  </main>
+
+  <script src="./sdk/mn-sql-sdk.js"></script>
+  <script>
+    (async function () {
+      "use strict";
+      const params = new URLSearchParams(window.location.search);
+      const redirect = params.get("redirect") || "";
+      const state = params.get("state") || "";
+      const codeChallenge = params.get("code_challenge") || "";
+      const clientSource = params.get("client_source") || "PC_DESKTOP";
+      const deviceId = params.get("device_id") || "PC-CLIENT";
+
+      const infoEl = document.getElementById("brokerInfo");
+      const statusEl = document.getElementById("brokerStatus");
+
+      const validRedirect =
+        /^http:\/\/127\.0\.0\.1:\d{2,5}(\/.*)?$/.test(redirect) ||
+        /^http:\/\/localhost:\d{2,5}(\/.*)?$/.test(redirect);
+
+      if (!validRedirect || codeChallenge.length < 43) {
+        infoEl.textContent = "Tham số redirect hoặc PKCE code_challenge không hợp lệ.";
+        return;
+      }
+
+      const mountBase = window.location.pathname.startsWith("/MN_Sql")
+        ? window.location.origin + "/MN_Sql"
+        : window.location.origin;
+
+      const client = new window.MnSqlSdk.MnSqlClient({
+        baseUrl: mountBase,
+        clientSource: clientSource,
+        deviceId: deviceId
+      });
+
+      const cfg = await client.getAuthConfig();
+      if (!cfg.google_client_id) {
+        infoEl.textContent = "Server chưa cấu hình GOOGLE_CLIENT_ID.";
+        return;
+      }
+
+      infoEl.textContent = "Chọn tài khoản Gmail để cấp phiên an toàn cho thiết bị: " + deviceId;
+
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.onload = function () {
+        window.google.accounts.id.initialize({
+          client_id: cfg.google_client_id,
+          callback: async function (resp) {
+            statusEl.textContent = "Đang cấp mã PKCE một lần...";
+            try {
+              const res = await client.createPcCode(resp.credential, codeChallenge);
+              const target = new URL(redirect);
+              target.searchParams.set("code", res.code);
+              if (state) target.searchParams.set("state", state);
+              statusEl.textContent = "Thành công! Đang chuyển về ứng dụng...";
+              window.location.assign(target.toString());
+            } catch (err) {
+              statusEl.textContent = "Lỗi xác thực: " + err.message;
+            }
+          }
+        });
+        window.google.accounts.id.renderButton(document.getElementById("googleBrokerHost"), {
+          theme: "filled_blue",
+          size: "large",
+          width: 320
+        });
+      };
+      document.head.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

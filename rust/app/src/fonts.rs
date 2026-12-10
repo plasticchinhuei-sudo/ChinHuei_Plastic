@@ -28,7 +28,9 @@ pub const COLOR_LINE: Color32 = Color32::from_rgb(225, 225, 225); // #e1e1e1
 pub const COLOR_LINE_DARK: Color32 = Color32::from_rgb(184, 189, 196); // #b8bdc4
 
 pub const COLOR_BRAND_RED: Color32 = Color32::from_rgb(225, 0, 9); // #e10009
+pub const COLOR_BRAND_RED_DARK: Color32 = Color32::from_rgb(184, 0, 7); // #b80007
 pub const COLOR_BRAND_RED_SOFT: Color32 = Color32::from_rgb(255, 241, 242); // #fff1f2
+pub const COLOR_BRAND_ROSE_SOFT: Color32 = Color32::from_rgb(249, 240, 240); // #f9f0f0
 pub const COLOR_NAV_BG: Color32 = Color32::from_rgb(74, 79, 84); // #4a4f54
 pub const COLOR_NAV_HOVER: Color32 = Color32::from_rgb(94, 100, 107); // #5e646b
 pub const COLOR_NAV_BORDER: Color32 = Color32::from_rgb(56, 60, 64); // #383c40
@@ -75,6 +77,13 @@ pub fn mn_primary_button(label: &str, size: f32) -> egui::Button<'_> {
         .fill(COLOR_PRIMARY)
         .stroke(Stroke::new(1.0, COLOR_PRIMARY_DARK))
         .corner_radius(CornerRadius::same(5))
+}
+
+pub fn mn_brand_red_button(label: &str, size: f32) -> egui::Button<'_> {
+    egui::Button::new(bold_text(label, size).color(Color32::WHITE))
+        .fill(COLOR_BRAND_RED)
+        .stroke(Stroke::new(1.0, COLOR_BRAND_RED_DARK))
+        .corner_radius(CornerRadius::same(3))
 }
 
 pub fn mn_secondary_button(label: &str, size: f32) -> egui::Button<'_> {

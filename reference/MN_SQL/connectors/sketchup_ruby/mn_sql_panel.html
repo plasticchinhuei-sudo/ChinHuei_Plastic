@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MN_SQL SketchUp Connector</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+    }
+    .hidden { display: none !important; }
+    .bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+    .dot.live { background: var(--ok); }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input, select {
+      padding: 6px 9px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .btn-primary { background: var(--primary); border-color: #38bdf8; color: #fff; }
+    .btn-ok { background: #15803d; border-color: var(--ok); color: #fff; }
+    .btn-warn { background: #b45309; border-color: var(--warn); color: #fff; }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .step {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--border);
+      border-radius: 7px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step.READY { border-left-color: #38bdf8; }
+    .step.IN_PROGRESS { border-left-color: #818cf8; }
+    .step.WAITING_QC { border-left-color: var(--warn); }
+    .step.REWORK { border-left-color: #f97316; }
+    .step.BLOCKED_DEFECT { border-left-color: var(--danger); }
+    .step.COMPLETED { border-left-color: var(--ok); }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div class="row">
+      <strong>MN_SQL · SketchUp Connector</strong>
+      <span class="pill"><span id="liveDot" class="dot"></span><span id="connLabel">Chờ Bridge</span> <strong>seq:<span id="seqLabel">0</span></strong></span>
+    </div>
+    <div class="row">
+      <span id="userLabel" class="pill">Chưa đăng nhập</span>
+      <button id="refreshBtn" class="btn" type="button">Làm mới</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <div>
+        <strong>Model SketchUp hiện tại:</strong> <span id="skpTitle">-</span>
+        <span class="muted">(GUID: <span id="skpGuid">-</span> · Selected: <span id="skpSel">0</span>)</span>
+      </div>
+      <button id="syncCtxBtn" class="btn" type="button">Đọc lại Model</button>
+    </div>
+    <div class="row" style="margin-top: 10px;">
+      <input id="newCode" placeholder="Mã lệnh (VD: SKP-001)" style="width: 170px;" />
+      <input id="newTitle" placeholder="Tên sản phẩm từ SketchUp" style="flex: 1; min-width: 200px;" />
+      <button id="createOrderBtn" class="btn btn-primary" type="button">Đẩy lệnh lên MN_SQL</button>
+    </div>
+    <div id="bridgeWarn" class="muted hidden" style="margin-top: 8px; color: var(--warn);">
+      Chưa thấy Local Bridge từ MN_SQL Desktop (127.0.0.1:47821). Hãy mở MN_SQL Desktop và đăng nhập Gmail để tự động dùng chung phiên SSO.
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <div class="row">
+        <strong>Chọn lệnh theo dõi:</strong>
+        <select id="orderSelect" style="min-width: 260px;"></select>
+      </div>
+      <span id="orderStatus" class="pill">-</span>
+    </div>
+    <div id="stepsHost" class="steps"></div>
+  </div>
+
+  <div class="card">
+    <strong>Sự kiện đồng bộ mới nhất</strong>
+    <div id="eventLog" class="muted" style="margin-top: 6px; max-height: 110px; overflow-y: auto;"></div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+      if (window.__mnBound) return;
+      window.__mnBound = true;
+
+      var cfg = {
+        app_id: "mn_sketchup_plugin",
+        server_url: "https://mn-sql-api.ntoan-pham.workers.dev",
+        bridge_url: "http://127.0.0.1:47821",
+        bridge_token: null
+      };
+      var state = {
+        user: null,
+        items: [],
+        selectedId: null,
+        detail: null,
+        modelCtx: { title: "-", guid: "", selection_count: 0 },
+        ws: null,
+        seq: 0
+      };
+
+      function el(id) { return document.getElementById(id); }
+
+      function escapeHtml(v) {
+        return String(v == null ? "" : v)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      }
+
+      function callRuby(name, payload) {
+        if (window.sketchup && typeof window.sketchup[name] === "function") {
+          try {
+            window.sketchup[name](payload === undefined ? "" : payload);
+          } catch (_) {}
+        }
+      }
+
+      function logLine(text) {
+        var box = el("eventLog");
+        var row = document.createElement("div");
+        row.textContent = "[" + new Date().toLocaleTimeString() + "] " + text;
+        box.insertBefore(row, box.firstChild);
+      }
+
+      window.__signalAppReady = function () {
+        if (window.__mnSignaledReady) return;
+        window.__mnSignaledReady = true;
+        callRuby("app_ready");
+      };
+
+      async function bridgeFetch(path, method, body) {
+        if (!cfg.bridge_token) {
+          throw new Error("Thiếu bridge_token từ MN_SQL Desktop");
+        }
+        var res = await fetch(cfg.bridge_url + path, {
+          method: method || "GET",
+          headers: Object.assign(
+            { "X-MN-Bridge-Token": cfg.bridge_token },
+            body !== undefined ? { "Content-Type": "application/json" } : {}
+          ),
+          body: body !== undefined ? JSON.stringify(body) : undefined
+        });
+        var json = await res.json();
+        if (!res.ok) {
+          throw new Error(json.message || json.error || ("HTTP " + res.status));
+        }
+        return json;
+      }
+
+      async function refreshAll() {
+        try {
+          var st = await bridgeFetch("/local/v1/status", "GET");
+          el("bridgeWarn").classList.add("hidden");
+          state.user = st.user || null;
+          state.seq = st.last_seen_seq || 0;
+          el("seqLabel").textContent = String(state.seq);
+          el("liveDot").className = "dot" + (st.connected_ws ? " live" : "");
+          el("connLabel").textContent = st.connected_ws ? "Bridge Live" : "Bridge Local";
+          el("userLabel").textContent = st.logged_in && st.user
+            ? st.user.email + " (" + st.user.role + ")"
+            : "Desktop chưa đăng nhập";
+
+          if (!st.logged_in) return;
+
+          var listRes = await bridgeFetch("/api/v1/work-items", "GET");
+          state.items = listRes.work_items || [];
+          renderOrderSelect();
+          if (!state.selectedId && state.items.length > 0) {
+            state.selectedId = state.items[0].id;
+          }
+          if (state.selectedId) {
+            await loadDetail(state.selectedId);
+          }
+          connectBridgeWs();
+        } catch (err) {
+          el("bridgeWarn").classList.remove("hidden");
+          el("liveDot").className = "dot";
+          el("connLabel").textContent = "Offline";
+          logLine("Bridge chưa sẵn sàng: " + err.message);
+        }
+      }
+
+      function connectBridgeWs() {
+        if (!cfg.bridge_token) return;
+        if (state.ws && (state.ws.readyState === 0 || state.ws.readyState === 1)) return;
+        var wsUrl = cfg.bridge_url.replace(/^http/i, "ws") +
+          "/local/v1/events?bridge_token=" + encodeURIComponent(cfg.bridge_token);
+        var ws = new WebSocket(wsUrl);
+        state.ws = ws;
+        ws.addEventListener("message", async function (ev) {
+          try {
+            var msg = JSON.parse(ev.data);
+            if (msg.kind === "SYNC_EVENT") {
+              state.seq = msg.seq || state.seq;
+              el("seqLabel").textContent = String(state.seq);
+              logLine("#" + msg.seq + " " + msg.event_type + " (" + (msg.actor ? msg.actor.email : "") + ")");
+              callRuby("mn_sql_event", JSON.stringify(msg));
+              var listRes = await bridgeFetch("/api/v1/work-items", "GET");
+              state.items = listRes.work_items || [];
+              renderOrderSelect();
+              if (state.selectedId) await loadDetail(state.selectedId);
+            } else if (msg.kind === "AUTH_UPDATED") {
+              await refreshAll();
+            }
+          } catch (_) {}
+        });
+      }
+
+      function renderOrderSelect() {
+        var sel = el("orderSelect");
+        sel.innerHTML = state.items.map(function (it) {
+          var s = it.id === state.selectedId ? " selected" : "";
+          return "<option value='" + escapeHtml(it.id) + "'" + s + ">" +
+            escapeHtml(it.code + " — " + it.title) + "</option>";
+        }).join("");
+      }
+
+      async function loadDetail(id) {
+        state.selectedId = id;
+        var res = await bridgeFetch("/api/v1/work-items/" + encodeURIComponent(id), "GET");
+        state.detail = res.detail;
+        renderDetail();
+      }
+
+      function renderDetail() {
+        var d = state.detail;
+        if (!d) return;
+        el("orderStatus").textContent = d.work_item.status + " · B" + d.work_item.current_step;
+        el("stepsHost").innerHTML = d.steps.map(function (s) {
+          var btns = "";
+          if (s.status === "READY" || s.status === "REWORK") {
+            btns += "<button class='btn btn-primary act-btn' data-step='" + s.step_no + "' data-ver='" + s.version + "' data-act='START'>Bắt đầu</button>";
+          }
+          if (s.status === "IN_PROGRESS") {
+            btns += "<button class='btn btn-ok act-btn' data-step='" + s.step_no + "' data-ver='" + s.version + "' data-act='FINISH'>Hoàn thành</button>";
+          }
+          if (s.status === "WAITING_QC") {
+            btns += "<button class='btn btn-warn qc-pass-btn' data-step='" + s.step_no + "' data-ver='" + s.version + "'>QC Đạt</button>";
+          }
+          return "<div class='step " + escapeHtml(s.status) + "'>" +
+            "<strong>" + escapeHtml(s.code + " · " + s.title) + "</strong>" +
+            "<div class='muted'>" + escapeHtml(s.status) + " · Lần " + s.attempt_no + " · v" + s.version + "</div>" +
+            (s.last_qc_note ? "<div class='muted'>QC: " + escapeHtml(s.last_qc_note) + "</div>" : "") +
+            "<div class='row'>" + btns + "</div></div>";
+        }).join("");
+
+        el("stepsHost").querySelectorAll(".act-btn").forEach(function (b) {
+          b.addEventListener("click", function () {
+            runStep(Number(b.dataset.step), Number(b.dataset.ver), { action: b.dataset.act });
+          });
+        });
+        el("stepsHost").querySelectorAll(".qc-pass-btn").forEach(function (b) {
+          b.addEventListener("click", function () {
+            runStep(Number(b.dataset.step), Number(b.dataset.ver), {
+              action: "SUBMIT_QC",
+              result: "PASS",
+              defect_code: null,
+              note: "QC đạt từ SketchUp"
+            });
+          });
+        });
+      }
+
+      async function runStep(stepNo, ver, payload) {
+        if (!state.selectedId) return;
+        try {
+          var body = Object.assign({ expected_version: ver, app_id: cfg.app_id }, payload);
+          var res = await bridgeFetch("/api/v1/work-items/" + encodeURIComponent(state.selectedId) + "/steps/" + stepNo + "/action", "POST", body);
+          state.detail = res.detail;
+          renderDetail();
+          logLine("Cập nhật B" + stepNo + " thành công");
+        } catch (err) {
+          logLine("Lỗi thao tác: " + err.message);
+        }
+      }
+
+      async function createOrder(code, title, externalRef, metadataJson) {
+        try {
+          var res = await bridgeFetch("/api/v1/work-items", "POST", {
+            code: code,
+            title: title,
+            app_id: cfg.app_id,
+            external_ref: externalRef || state.modelCtx.guid || null,
+            metadata_json: metadataJson || state.modelCtx
+          });
+          state.selectedId = res.detail.work_item.id;
+          await refreshAll();
+          logLine("Đã tạo lệnh " + res.detail.work_item.code + " từ SketchUp");
+        } catch (err) {
+          logLine("Lỗi tạo lệnh: " + err.message);
+        }
+      }
+
+      window.receiveFromRuby = function (msg) {
+        if (!msg || !msg.type) return;
+        if (msg.type === "init_config" && msg.data) {
+          cfg = Object.assign(cfg, msg.data);
+          refreshAll();
+        } else if (msg.type === "model_context" && msg.data) {
+          state.modelCtx = msg.data;
+          el("skpTitle").textContent = msg.data.title || "-";
+          el("skpGuid").textContent = msg.data.guid || "-";
+          el("skpSel").textContent = String(msg.data.selection_count || 0);
+          if (!el("newTitle").value && msg.data.title) {
+            el("newTitle").value = msg.data.title;
+          }
+        } else if (msg.type === "create_order_from_ruby" && msg.data) {
+          createOrder(msg.data.code, msg.data.title, msg.data.external_ref, msg.data.metadata_json);
+        }
+      };
+
+      el("refreshBtn").addEventListener("click", refreshAll);
+      el("syncCtxBtn").addEventListener("click", function () { callRuby("request_model_context"); });
+      el("orderSelect").addEventListener("change", function () { loadDetail(el("orderSelect").value); });
+      el("createOrderBtn").addEventListener("click", function () {
+        var c = el("newCode").value.trim();
+        var t = el("newTitle").value.trim();
+        if (!c || !t) {
+          logLine("Vui lòng nhập Mã lệnh và Tên sản phẩm");
+          return;
+        }
+        createOrder(c, t);
+      });
+
+      window.__signalAppReady();
+    })();
+  </script>
+</body>
+</html>

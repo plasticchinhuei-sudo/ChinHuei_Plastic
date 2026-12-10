@@ -1536,6 +1536,8 @@ dependencies = [
  "mn-formula-rs",
  "mn-gcode-engine",
  "mn-nesting-engine",
+ "mn-sql-module",
+ "mn-sql-protocol",
  "rfd",
  "serde",
  "serde_json",
@@ -1579,6 +1581,25 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mn-sql-module"
+version = "0.1.0"
+dependencies = [
+ "mn-door-model",
+ "mn-sql-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mn-sql-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

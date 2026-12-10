@@ -1,0 +1,15 @@
+{
+  "name": "chinhuei-workflow-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply chinhuei-workflow-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply chinhuei-workflow-db --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}

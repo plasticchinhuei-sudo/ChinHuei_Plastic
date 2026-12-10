@@ -1,0 +1,15 @@
+[package]
+name = "mn-sql-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+mn-door-model = { path = "../mn-door-model" }
+mn-sql-protocol = { path = "../mn-sql-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -98,6 +98,7 @@ impl AppTab {
         }
     }
 
+    #[allow(dead_code)]
     pub fn placeholder_subtitle(self) -> &'static str {
         match self {
             Self::OrderInfo => "Quản lý thông tin khách hàng, công trình và danh sách cửa trong đơn hàng.",
