@@ -1658,15 +1658,22 @@ pub fn draw_cad_canvas_and_vcb(ui: &mut egui::Ui, st: &mut StudioState) {
     let zm = st.view_zoom;
     let w = st.working.params.width.max(1.0);
     let h = st.working.params.height.max(1.0);
-    let gap = st.working.params.gap.max(0.0);
     let dk = st.working.params.frame_width.max(0.0);
+    let tg = st.working.params.tech_gap.max(0.0);
+    let fg = st.working.params.floor_gap.max(0.0);
+    let hg = st.working.params.hinge_gap.max(0.0);
+    let lg = st.working.params.lock_gap.max(0.0);
 
-    // Outer reference frame dashed box when dk > 0 (door_studio.js lines 1177-1186)
-    if dk > 0.0 {
-        let tl = world_to_screen(rect, px, py, zm, -gap - dk, h + gap + dk);
-        let tr = world_to_screen(rect, px, py, zm, w + gap + dk, h + gap + dk);
-        let br = world_to_screen(rect, px, py, zm, w + gap + dk, 0.0);
-        let bl = world_to_screen(rect, px, py, zm, -gap - dk, 0.0);
+    // Outer rough-opening dashed box when dk > 0 or tg > 0 (Value = 0 hides frame)
+    if dk > 0.0 || tg > 0.0 {
+        let min_x = -(lg + dk + tg);
+        let max_x = w + hg + dk + tg;
+        let min_y = -fg;
+        let max_y = h + dk + tg;
+        let tl = world_to_screen(rect, px, py, zm, min_x, max_y);
+        let tr = world_to_screen(rect, px, py, zm, max_x, max_y);
+        let br = world_to_screen(rect, px, py, zm, max_x, min_y);
+        let bl = world_to_screen(rect, px, py, zm, min_x, min_y);
         let frame_stroke = Stroke::new(1.0, COLOR_LINE_DARK);
         draw_dashed_line(&painter, tl, tr, frame_stroke, 4.0, 3.0);
         draw_dashed_line(&painter, tr, br, frame_stroke, 4.0, 3.0);
@@ -1674,12 +1681,12 @@ pub fn draw_cad_canvas_and_vcb(ui: &mut egui::Ui, st: &mut StudioState) {
         draw_dashed_line(&painter, bl, tl, frame_stroke, 4.0, 3.0);
     }
 
-    // Gap dashed box when gap > 0 (door_studio.js lines 1189-1198)
-    if gap > 0.0 {
-        let tl = world_to_screen(rect, px, py, zm, -gap, h + gap);
-        let tr = world_to_screen(rect, px, py, zm, w + gap, h + gap);
-        let br = world_to_screen(rect, px, py, zm, w + gap, -gap);
-        let bl = world_to_screen(rect, px, py, zm, -gap, -gap);
+    // Leaf clearance dashed box when lock/hinge/floor gaps > 0 (Value = 0 hides box)
+    if lg > 0.0 || hg > 0.0 || fg > 0.0 {
+        let tl = world_to_screen(rect, px, py, zm, -lg, h);
+        let tr = world_to_screen(rect, px, py, zm, w + hg, h);
+        let br = world_to_screen(rect, px, py, zm, w + hg, -fg);
+        let bl = world_to_screen(rect, px, py, zm, -lg, -fg);
         let gap_stroke = Stroke::new(1.0, Color32::from_rgb(203, 213, 225));
         draw_dashed_line(&painter, tl, tr, gap_stroke, 2.0, 2.0);
         draw_dashed_line(&painter, tr, br, gap_stroke, 2.0, 2.0);
@@ -1701,7 +1708,7 @@ pub fn draw_cad_canvas_and_vcb(ui: &mut egui::Ui, st: &mut StudioState) {
 
     // Lock edge marker outside left edge with rotated vertical "CẠNH KHÓA" (door_studio.js lines 1210-1229)
     if !st.working.params.mark_lock_edge_disabled() {
-        let lock_ref_x = -(if dk > 0.0 { gap + dk } else { gap });
+        let lock_ref_x = -(lg + dk + tg);
         let lock_top = world_to_screen(rect, px, py, zm, lock_ref_x, h * 0.82);
         let lock_bot = world_to_screen(rect, px, py, zm, lock_ref_x, h * 0.18);
         let lock_x = (lock_top.x - 14.0).round();

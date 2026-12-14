@@ -257,14 +257,22 @@ export const ADMIN_HTML = `<!DOCTYPE html>
   <div id="loginView" class="login-wrap">
     <div class="login-head">
       <div style="font-family:Montserrat,sans-serif;font-weight:700;font-size:15px;">CHIN HUEI DOOR STUDIO</div>
-      <div style="font-size:11.5px;color:#d1d5db;margin-top:2px;">Cổng Quản Trị Server Độc Lập (Cơ sở dữ liệu · Lưu trữ · License · RBAC)</div>
+      <div style="font-size:11.5px;color:#d1d5db;margin-top:2px;">Cổng Quản Trị Server Độc Lập (Tài khoản · Phân quyền · Cập nhật Server)</div>
     </div>
     <div class="login-body">
-      <label for="adminKeyInput">Mã Quản Trị (ADMIN_API_KEY)</label>
-      <input id="adminKeyInput" type="password" placeholder="Nhập Mã Quản Trị (ADMIN_API_KEY)" />
-      <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-        <button id="loginBtn" class="btn btn-red" type="button">Đăng nhập quản trị</button>
-      </div>
+      <form id="adminAccountForm">
+        <div style="margin-bottom:8px;">
+          <label for="adminAccountId">Gmail Quản trị (Super Admin)</label>
+          <input id="adminAccountId" type="email" placeholder="plasticchinhuei@gmail.com" autocomplete="username" required />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label for="adminPassword">Mật khẩu</label>
+          <input id="adminPassword" type="password" placeholder="Nhập mật khẩu..." autocomplete="current-password" required />
+        </div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button id="loginAccountBtn" class="btn btn-red" type="submit" style="width:100%;">Đăng nhập Quản trị</button>
+        </div>
+      </form>
       <div id="loginErr" style="color:var(--danger);font-size:12px;margin-top:8px;"></div>
     </div>
   </div>
@@ -273,15 +281,16 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div class="brand-box">
         <div class="brand-title">CHIN HUEI</div>
-        <div class="brand-sub">SERVER ADMIN</div>
+        <div class="brand-sub">SERVER ADMIN <span id="adminWhoBadge" style="margin-left:6px;color:#fecaca;"></span></div>
       </div>
       <nav class="nav-tabs">
-        <button class="nav-tab active" data-tab="licenses">1. Cấp Key &amp; License</button>
-        <button class="nav-tab" data-tab="rbac">2. Tài Khoản &amp; Phân Quyền</button>
-        <button class="nav-tab" data-tab="releases">3. Auto Update (Server)</button>
-        <button class="nav-tab" data-tab="audit">4. Nhật Ký</button>
+        <button class="nav-tab active" data-tab="rbac">1. Quản Lý Đăng Ký &amp; Cấp Quyền</button>
+        <button class="nav-tab" data-tab="releases">2. Auto Update (Server)</button>
+        <button class="nav-tab" data-tab="audit">3. Nhật Ký</button>
       </nav>
       <div class="top-actions">
+        <a class="btn btn-sm" href="/track" target="_blank">📊 Theo dõi SX (/track)</a>
+        <a class="btn btn-sm" href="/m" target="_blank">📱 Quét QR (/m)</a>
         <a class="btn btn-sm" href="/orders" target="_blank">Web Lên Đơn (/orders)</a>
         <a class="btn btn-sm" href="/register" target="_blank">Trang Đăng Ký (/register)</a>
         <button id="refreshBtn" class="btn btn-sm" type="button">Làm mới</button>
@@ -290,88 +299,42 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     </header>
 
     <main class="container">
-      <!-- TAB 1: LICENSES -->
-      <section id="tab-licenses">
+      <!-- TAB 1: RBAC & USERS -->
+      <section id="tab-rbac">
         <div class="card">
-          <h2 class="card-title">Cấp License Key Mới</h2>
-          <form id="issueForm" class="grid-form">
-            <div>
-              <label>Tên khách hàng / Xưởng</label>
-              <input id="licCustomer" required placeholder="VD: Xưởng Nhựa ChinHuei HCM" />
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <h2 class="card-title" style="margin:0;border:none;padding:0;">Danh Sách Gmail Đăng Ký &amp; Cấp Quyền</h2>
+            <div id="userFilterBar" style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-navy" data-uf="all">Tất cả</button>
+              <button type="button" class="btn btn-sm" data-uf="viewer">⏳ Chờ cấp quyền (Chỉ Xem)</button>
+              <button type="button" class="btn btn-sm" data-uf="unverified">✉ Chưa XN Gmail</button>
+              <button type="button" class="btn btn-sm" data-uf="granted">✓ Đã cấp quyền</button>
             </div>
-            <div>
-              <label>Số điện thoại</label>
-              <input id="licPhone" placeholder="09xx..." />
-            </div>
-            <div>
-              <label>Gói License</label>
-              <select id="licPlan">
-                <option value="standard">Standard</option>
-                <option value="pro" selected>Pro</option>
-                <option value="enterprise">Enterprise</option>
-                <option value="trial">Trial</option>
-              </select>
-            </div>
-            <div>
-              <label>Số máy tối đa</label>
-              <input id="licMaxDevices" type="number" min="1" max="100" value="1" />
-            </div>
-            <div>
-              <label>Thời hạn (ngày, 0 = vĩnh viễn)</label>
-              <input id="licDays" type="number" min="0" value="365" />
-            </div>
-            <div>
-              <label>Gán tài khoản (tùy chọn)</label>
-              <select id="licUserId"><option value="">-- Không gán --</option></select>
-            </div>
-            <div>
-              <label>Ghi chú</label>
-              <input id="licNote" placeholder="Hợp đồng / ghi chú..." />
-            </div>
-            <div>
-              <button class="btn btn-red" style="width:100%;" type="submit">+ Cấp Key Ngay</button>
-            </div>
-          </form>
-          <div id="issuedBanner" class="hidden" style="margin-top:12px;padding:10px 12px;background:var(--good-bg);border:1px solid var(--good);border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-            <div><strong>Key vừa cấp:</strong> <span id="issuedKeyText" class="mono"></span></div>
-            <button id="copyIssuedBtn" class="btn btn-sm btn-navy" type="button">Copy Key</button>
           </div>
-        </div>
-
-        <div class="card">
-          <h2 class="card-title">Danh Sách License &amp; Thiết Bị (HWID)</h2>
           <div style="overflow-x:auto;">
             <table>
               <thead>
                 <tr>
-                  <th>License Key</th>
-                  <th>Khách hàng</th>
-                  <th>Gói / Máy</th>
-                  <th>Hạn dùng</th>
+                  <th>ID</th>
+                  <th>Gmail / Tài khoản</th>
+                  <th>Họ tên / SĐT</th>
+                  <th>Xác nhận Gmail</th>
+                  <th>Vai trò (Quyền)</th>
                   <th>Trạng thái</th>
-                  <th>Thiết bị kích hoạt</th>
-                  <th>Thao tác</th>
+                  <th>Cập nhật &amp; Cấp quyền</th>
                 </tr>
               </thead>
-              <tbody id="licensesBody"></tbody>
+              <tbody id="usersBody"></tbody>
             </table>
           </div>
         </div>
-      </section>
-
-      <!-- TAB 2: RBAC & USERS -->
-      <section id="tab-rbac" class="hidden">
-        <div class="card">
-          <h2 class="card-title">Ma Trận Phân Quyền (RBAC)</h2>
-          <div id="rolesContainer"></div>
-        </div>
 
         <div class="card">
-          <h2 class="card-title">Tạo Tài Khoản Vận Hành</h2>
+          <h2 class="card-title">Tạo Tài Khoản Nhân Sự Trực Tiếp</h2>
           <form id="userForm" class="grid-form">
             <div>
-              <label>Tài khoản (ID / Email)</label>
-              <input id="uEmail" type="text" required minlength="3" placeholder="VD: admin, nv01 hoặc email@..." />
+              <label>Gmail / Tài khoản</label>
+              <input id="uEmail" type="email" required minlength="3" placeholder="VD: nhanvien@gmail.com" />
             </div>
             <div>
               <label>Họ tên</label>
@@ -396,20 +359,8 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         </div>
 
         <div class="card">
-          <h2 class="card-title">Danh Sách Tài Khoản</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Tài khoản (ID / Email)</th>
-                <th>Họ tên / SĐT</th>
-                <th>Vai trò</th>
-                <th>Trạng thái</th>
-                <th>Cập nhật</th>
-              </tr>
-            </thead>
-            <tbody id="usersBody"></tbody>
-          </table>
+          <h2 class="card-title">Ma Trận Phân Quyền Theo Vai Trò (RBAC)</h2>
+          <div id="rolesContainer"></div>
         </div>
       </section>
 
@@ -457,12 +408,55 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     </main>
   </div>
 
+  <div id="stagePermModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:80;display:flex;align-items:center;justify-content:center;padding:16px;">
+    <div class="card" style="width:100%;max-width:560px;margin:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;color:var(--navy);">Phân Công Đoạn Theo Nhân Sự</h3>
+        <button id="closeStageModalBtn" class="btn btn-sm" type="button">Đóng</button>
+      </div>
+      <div id="stageModalUserLabel" style="margin-bottom:10px;font-weight:700;"></div>
+      <div id="stageModalBoxes" class="perm-grid" style="margin-bottom:10px;"></div>
+      <label class="perm-item" style="margin-bottom:12px;">
+        <input type="checkbox" id="stageCanResolve" />
+        <span><strong>Quyền xử lý / mở khóa lỗi</strong> (cho sửa tại chỗ hoặc trả cắt CNC)</span>
+      </label>
+      <div style="display:flex;justify-content:space-between;gap:8px;">
+        <button id="resetStagePermsBtn" class="btn btn-sm" type="button">Khôi phục theo Role mặc định</button>
+        <button id="saveStagePermsBtn" class="btn btn-sm btn-navy" type="button">Lưu phân công đoạn</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
     (function () {
-      var KEY_STORAGE = 'chinhuei_admin_key';
-      var state = { key: sessionStorage.getItem(KEY_STORAGE) || '', data: null };
+      var SESSION_KEY = 'chinhuei_account_session_v1';
+      var AUTH_KEY = 'chinhuei_order_auth_v1';
+      var HWID_KEY = 'chinhuei_web_hwid_v1';
+
+      function getHwid() {
+        var h = '';
+        try { h = localStorage.getItem(HWID_KEY) || ''; } catch (e) {}
+        if (!h) {
+          h = 'web_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+          try { localStorage.setItem(HWID_KEY, h); } catch (e) {}
+        }
+        return h;
+      }
+      function loadAccountSession() {
+        try {
+          var s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+          return s && s.account_id && s.proof ? s : null;
+        } catch (e) { return null; }
+      }
+
+      var state = {
+        session: loadAccountSession(),
+        adminInfo: null,
+        userFilter: 'all',
+        data: null
+      };
 
       function el(id) { return document.getElementById(id); }
       function toast(msg, isErr) {
@@ -482,7 +476,13 @@ export const ADMIN_HTML = `<!DOCTYPE html>
       }
       async function api(path, opts) {
         opts = opts || {};
-        var headers = Object.assign({ 'X-Admin-Key': state.key }, opts.headers || {});
+        var authHeaders = {};
+        if (state.session && state.session.account_id && state.session.proof) {
+          authHeaders['X-Account-Id'] = state.session.account_id;
+          authHeaders['X-Account-Hwid'] = state.session.machine_hwid || getHwid();
+          authHeaders['X-Account-Proof'] = state.session.proof;
+        }
+        var headers = Object.assign(authHeaders, opts.headers || {});
         if (opts.body && typeof opts.body !== 'string') {
           headers['Content-Type'] = 'application/json';
           opts.body = JSON.stringify(opts.body);
@@ -497,14 +497,17 @@ export const ADMIN_HTML = `<!DOCTYPE html>
 
       async function loadAll() {
         var results = await Promise.all([
-          api('/api/v1/admin/licenses'),
+          api('/api/v1/admin/me'),
           api('/api/v1/admin/roles'),
           api('/api/v1/admin/users'),
           api('/api/v1/admin/releases'),
           api('/api/v1/admin/audit?limit=50')
         ]);
+        state.adminInfo = results[0].admin || null;
+        if (state.adminInfo && el('adminWhoBadge')) {
+          el('adminWhoBadge').textContent = '· ' + (state.adminInfo.fullName || state.adminInfo.accountId) + ' (' + state.adminInfo.roleCode + ')';
+        }
         state.data = {
-          licenses: results[0].licenses || [],
           rolesPayload: results[1],
           users: results[2].users || [],
           releases: results[3].releases || [],
@@ -517,46 +520,10 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         var d = state.data;
         if (!d) return;
 
-        // Populate selects
-        var licUserSel = el('licUserId');
-        licUserSel.innerHTML = '<option value="">-- Không gán --</option>' +
-          d.users.map(function (u) {
-            return '<option value="' + u.id + '">' + esc(u.full_name) + ' (' + esc(u.email) + ')</option>';
-          }).join('');
-
         var uRoleSel = el('uRole');
         uRoleSel.innerHTML = d.rolesPayload.roles.map(function (r) {
           return '<option value="' + r.id + '">' + esc(r.name) + ' (' + esc(r.code) + ')</option>';
         }).join('');
-
-        // Render licenses
-        el('licensesBody').innerHTML = d.licenses.map(function (l) {
-          var badgeCls = 'badge-' + l.status;
-          var devs = (l.devices || []).map(function (dev) {
-            return '<div class="device-chip">' +
-              '<div><span class="mono">' + esc(dev.machine_hwid) + '</span>' +
-              (dev.machine_name ? ' <small style="color:var(--muted)">(' + esc(dev.machine_name) + ')</small>' : '') +
-              (dev.is_active ? '' : ' <span class="badge badge-disabled">Đã ngắt</span>') +
-              '</div>' +
-              '<button class="btn btn-sm btn-danger" onclick="window.__unbindDev(' + l.id + ',' + dev.id + ')">Gỡ máy</button>' +
-            '</div>';
-          }).join('');
-          return '<tr>' +
-            '<td class="mono"><strong>' + esc(l.license_key) + '</strong><br><button class="btn btn-sm" style="margin-top:4px;" onclick="window.__copyKey(\\'' + esc(l.license_key) + '\\')">Copy</button></td>' +
-            '<td><strong>' + esc(l.customer_name) + '</strong><br><small style="color:var(--muted)">' + esc(l.customer_phone) + (l.note ? ' · ' + esc(l.note) : '') + '</small></td>' +
-            '<td><span class="badge badge-navy">' + esc(l.plan) + '</span><br><small>Tối đa: ' + l.max_devices + ' máy</small></td>' +
-            '<td>' + (l.expires_at ? esc(l.expires_at.slice(0, 10)) : '<em>Vĩnh viễn</em>') + '</td>' +
-            '<td><span class="badge ' + badgeCls + '">' + esc(l.status) + '</span></td>' +
-            '<td style="min-width:220px;">' + (devs || '<small style="color:var(--muted)">Chưa kích hoạt máy nào</small>') + '</td>' +
-            '<td>' +
-              '<div style="display:flex;flex-direction:column;gap:4px;">' +
-              (l.status !== 'active' ? '<button class="btn btn-sm btn-navy" onclick="window.__setLicStatus(' + l.id + ',\\'active\\')">Kích hoạt</button>' : '') +
-              (l.status === 'active' ? '<button class="btn btn-sm" onclick="window.__setLicStatus(' + l.id + ',\\'suspended\\')">Tạm khóa</button>' : '') +
-              (l.status !== 'revoked' ? '<button class="btn btn-sm btn-danger" onclick="window.__setLicStatus(' + l.id + ',\\'revoked\\')">Thu hồi</button>' : '') +
-              '</div>' +
-            '</td>' +
-          '</tr>';
-        }).join('') || '<tr><td colspan="7" style="color:var(--muted);">Chưa có License nào.</td></tr>';
 
         // Render RBAC
         var allPerms = d.rolesPayload.permissions || [];
@@ -579,25 +546,41 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         }).join('');
 
         // Render Users
-        el('usersBody').innerHTML = d.users.map(function (u) {
+        var filteredUsers = (d.users || []).filter(function (u) {
+          if (state.userFilter === 'viewer') return u.role_code === 'viewer';
+          if (state.userFilter === 'unverified') return Number(u.email_verified) !== 1;
+          if (state.userFilter === 'granted') return u.role_code !== 'viewer';
+          return true;
+        });
+        el('usersBody').innerHTML = filteredUsers.map(function (u) {
+          var isViewer = u.role_code === 'viewer';
+          var isVerified = Number(u.email_verified) === 1;
           var roleOpts = d.rolesPayload.roles.map(function (r) {
             return '<option value="' + r.id + '"' + (r.id === u.role_id ? ' selected' : '') + '>' + esc(r.name) + '</option>';
           }).join('');
           var stOpts = ['active', 'suspended', 'disabled'].map(function (s) {
             return '<option value="' + s + '"' + (s === u.status ? ' selected' : '') + '>' + s + '</option>';
           }).join('');
+          var verifyCell = isVerified
+            ? '<span class="badge badge-active">✓ Đã XN Gmail</span>'
+            : '<span class="badge badge-suspended">⏳ Chưa XN Gmail</span><br><button class="btn btn-sm btn-navy" style="margin-top:4px;" onclick="window.__verifyUserEmail(' + u.id + ')">✓ Duyệt Gmail</button>';
+          var roleBadge = isViewer
+            ? '<div style="margin-top:4px;"><span class="badge badge-suspended">Chỉ xem (chờ cấp quyền)</span></div>'
+            : '';
           return '<tr>' +
             '<td>' + u.id + '</td>' +
             '<td class="mono">' + esc(u.email) + '</td>' +
             '<td><strong>' + esc(u.full_name) + '</strong><br><small style="color:var(--muted)">' + esc(u.phone) + '</small></td>' +
-            '<td><select id="ur-' + u.id + '">' + roleOpts + '</select></td>' +
+            '<td>' + verifyCell + '</td>' +
+            '<td><select id="ur-' + u.id + '">' + roleOpts + '</select>' + roleBadge + '</td>' +
             '<td><select id="us-' + u.id + '">' + stOpts + '</select></td>' +
             '<td>' +
               '<button class="btn btn-sm btn-navy" onclick="window.__saveUser(' + u.id + ')">Lưu</button> ' +
+              '<button class="btn btn-sm" onclick="window.__openStagePerms(' + u.id + ')">Phân công đoạn</button> ' +
               '<button class="btn btn-sm" onclick="window.__resetPass(' + u.id + ')">Đổi Pass</button>' +
             '</td>' +
           '</tr>';
-        }).join('') || '<tr><td colspan="6" style="color:var(--muted);">Chưa có tài khoản nào.</td></tr>';
+        }).join('') || '<tr><td colspan="7" style="color:var(--muted);">Không có tài khoản nào phù hợp bộ lọc.</td></tr>';
 
         // Render Releases
         el('releasesBody').innerHTML = d.releases.map(function (rel) {
@@ -635,23 +618,22 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         }).join('') || '<tr><td colspan="5" style="color:var(--muted);">Chưa có nhật ký.</td></tr>';
       }
 
-      window.__copyKey = function (k) {
-        navigator.clipboard.writeText(k).then(function () { toast('Đã copy: ' + k); });
-      };
-      window.__setLicStatus = async function (id, status) {
+      window.__verifyUserEmail = async function (userId) {
         try {
-          await api('/api/v1/admin/licenses/' + id, { method: 'PATCH', body: { status: status } });
-          toast('Đã cập nhật trạng thái License');
+          await api('/api/v1/admin/users/' + userId + '/verify-email', { method: 'POST', body: {} });
+          toast('✓ Đã xác nhận Gmail cho tài khoản #' + userId);
           await loadAll();
         } catch (e) { toast(e.message, true); }
       };
-      window.__unbindDev = async function (licId, devId) {
-        try {
-          await api('/api/v1/admin/licenses/' + licId + '/devices/' + devId, { method: 'DELETE' });
-          toast('Đã gỡ thiết bị khỏi License');
-          await loadAll();
-        } catch (e) { toast(e.message, true); }
-      };
+      document.querySelectorAll('#userFilterBar [data-uf]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.userFilter = btn.getAttribute('data-uf') || 'all';
+          document.querySelectorAll('#userFilterBar [data-uf]').forEach(function (b) {
+            b.className = b === btn ? 'btn btn-sm btn-navy' : 'btn btn-sm';
+          });
+          renderAll();
+        });
+      });
       window.__saveRolePerms = async function (roleId) {
         try {
           var boxes = document.querySelectorAll('input[data-role="' + roleId + '"]');
@@ -680,6 +662,46 @@ export const ADMIN_HTML = `<!DOCTYPE html>
           toast('Đã đổi mật khẩu cho tài khoản #' + userId);
         } catch (e) { toast(e.message, true); }
       };
+      var editingStageUserId = 0;
+      window.__openStagePerms = async function (userId) {
+        try {
+          editingStageUserId = userId;
+          var res = await api('/api/v1/admin/users/' + userId + '/stages');
+          el('stageModalUserLabel').textContent = res.user.full_name + ' (' + res.user.email + ') · Role: ' + res.user.role_name + (res.has_custom_override ? ' [Đã tùy chỉnh]' : ' [Theo Role]');
+          var allowed = res.allowed_stages || [];
+          el('stageModalBoxes').innerHTML = (res.stages_meta || []).map(function (st) {
+            var chk = allowed.indexOf(st.code) !== -1 ? 'checked' : '';
+            return '<label class="perm-item"><input type="checkbox" data-stage="' + esc(st.code) + '" ' + chk + ' /><span><strong>' + esc(st.label) + '</strong><br><small style="color:var(--muted)">' + esc(st.roleLabel) + '</small></span></label>';
+          }).join('');
+          el('stageCanResolve').checked = !!res.can_resolve_issue;
+          el('stagePermModal').classList.remove('hidden');
+        } catch (e) { toast(e.message, true); }
+      };
+      el('closeStageModalBtn').addEventListener('click', function () { el('stagePermModal').classList.add('hidden'); });
+      el('saveStagePermsBtn').addEventListener('click', async function () {
+        if (!editingStageUserId) return;
+        var stages = [];
+        document.querySelectorAll('#stageModalBoxes input[data-stage]').forEach(function (b) { if (b.checked) stages.push(b.getAttribute('data-stage')); });
+        try {
+          await api('/api/v1/admin/users/' + editingStageUserId + '/stages', {
+            method: 'PUT',
+            body: { stages: stages, can_resolve_issue: el('stageCanResolve').checked }
+          });
+          el('stagePermModal').classList.add('hidden');
+          toast('Đã lưu phân công đoạn cho nhân sự #' + editingStageUserId);
+        } catch (e) { toast(e.message, true); }
+      });
+      el('resetStagePermsBtn').addEventListener('click', async function () {
+        if (!editingStageUserId) return;
+        try {
+          await api('/api/v1/admin/users/' + editingStageUserId + '/stages', {
+            method: 'PUT',
+            body: { reset_to_role_default: true }
+          });
+          el('stagePermModal').classList.add('hidden');
+          toast('Đã khôi phục quyền công đoạn theo Role mặc định');
+        } catch (e) { toast(e.message, true); }
+      });
       window.__toggleRelease = async function (relId, pub) {
         try {
           await api('/api/v1/admin/releases/' + relId, { method: 'PATCH', body: { is_published: pub === 1 } });
@@ -688,27 +710,60 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         } catch (e) { toast(e.message, true); }
       };
 
-      async function tryLogin(key) {
-        state.key = key.trim();
-        if (!state.key) { el('loginErr').textContent = 'Vui lòng nhập ADMIN_API_KEY.'; return; }
-        el('loginErr').textContent = '';
+      async function tryEnterAccountAdmin(silent) {
+        if (!state.session || !state.session.proof) return false;
         try {
           await loadAll();
-          sessionStorage.setItem(KEY_STORAGE, state.key);
           el('loginView').classList.add('hidden');
           el('appView').classList.remove('hidden');
+          return true;
         } catch (e) {
-          sessionStorage.removeItem(KEY_STORAGE);
-          state.key = '';
-          el('loginErr').textContent = 'Không hợp lệ: ' + e.message;
+          if (!silent) {
+            el('loginErr').textContent = e.message;
+          }
+          return false;
         }
       }
 
-      el('loginBtn').addEventListener('click', function () { tryLogin(el('adminKeyInput').value); });
-      el('adminKeyInput').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') tryLogin(el('adminKeyInput').value); });
+      el('adminAccountForm').addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        el('loginErr').textContent = '';
+        var acc = el('adminAccountId').value.trim();
+        var pass = el('adminPassword').value;
+        try {
+          var res = await fetch('/api/v1/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              account_id: acc,
+              password: pass,
+              machine_hwid: getHwid(),
+              machine_name: 'ChinHuei Server Admin'
+            })
+          });
+          var data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || 'Sai tài khoản hoặc mật khẩu');
+          var canAdmin = (data.access && data.access.admin_panel) || data.role === 'super_admin';
+          if (!canAdmin) {
+            throw new Error('Tài khoản "' + data.account_id + '" (vai trò: ' + (data.role || 'viewer') + ') không có quyền vào Trang Quản Trị.');
+          }
+          data.machine_hwid = getHwid();
+          state.session = data;
+          var ser = JSON.stringify(data);
+          localStorage.setItem(SESSION_KEY, ser);
+          localStorage.setItem(AUTH_KEY, ser);
+          el('adminPassword').value = '';
+          await tryEnterAccountAdmin(false);
+        } catch (err) {
+          el('loginErr').textContent = err.message;
+        }
+      });
+
       el('logoutBtn').addEventListener('click', function () {
-        sessionStorage.removeItem(KEY_STORAGE);
-        state.key = '';
+        state.session = null;
+        localStorage.removeItem(SESSION_KEY);
+        localStorage.removeItem(AUTH_KEY);
+        state.adminInfo = null;
         el('appView').classList.add('hidden');
         el('loginView').classList.remove('hidden');
       });
@@ -719,39 +774,10 @@ export const ADMIN_HTML = `<!DOCTYPE html>
           document.querySelectorAll('.nav-tab').forEach(function (b) { b.classList.remove('active'); });
           btn.classList.add('active');
           var target = btn.getAttribute('data-tab');
-          ['licenses', 'rbac', 'releases', 'audit'].forEach(function (t) {
+          ['rbac', 'releases', 'audit'].forEach(function (t) {
             el('tab-' + t).classList.toggle('hidden', t !== target);
           });
         });
-      });
-
-      el('issueForm').addEventListener('submit', async function (ev) {
-        ev.preventDefault();
-        try {
-          var days = Number(el('licDays').value || 0);
-          var uid = el('licUserId').value ? Number(el('licUserId').value) : null;
-          var res = await api('/api/v1/admin/licenses', {
-            method: 'POST',
-            body: {
-              customer_name: el('licCustomer').value.trim(),
-              customer_phone: el('licPhone').value.trim(),
-              plan: el('licPlan').value,
-              max_devices: Number(el('licMaxDevices').value || 1),
-              expires_days: days > 0 ? days : null,
-              user_id: uid,
-              note: el('licNote').value.trim()
-            }
-          });
-          el('issuedKeyText').textContent = res.license.license_key;
-          el('issuedBanner').classList.remove('hidden');
-          toast('Đã cấp key thành công!');
-          await loadAll();
-        } catch (e) { toast(e.message, true); }
-      });
-
-      el('copyIssuedBtn').addEventListener('click', function () {
-        var k = el('issuedKeyText').textContent;
-        if (k) window.__copyKey(k);
       });
 
       el('userForm').addEventListener('submit', async function (ev) {
@@ -773,8 +799,8 @@ export const ADMIN_HTML = `<!DOCTYPE html>
         } catch (e) { toast(e.message, true); }
       });
 
-      if (state.key) {
-        tryLogin(state.key);
+      if (state.session) {
+        tryEnterAccountAdmin(true);
       }
     })();
   </script>

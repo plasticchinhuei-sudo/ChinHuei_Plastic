@@ -10,10 +10,25 @@ use mn_formula_rs::port::compute_arc_geometry_typed;
 use mn_nesting_engine::types::{
     ConfigurationInput, DrawLayerData, DrawPathData, JobInput, MaterialStateInput, PartInput,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 const TRAIL_CONNECT_TOL_MM: f64 = 0.55;
 const CLOSED_SNAP_TOL_MM: f64 = 0.6;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UnitQrLabel {
+    pub unit_code: String,
+    pub qr_url: String,
+    pub order_code: String,
+    pub customer_name: String,
+    pub door_code: String,
+    pub dims_text: String,
+    pub color_code: String,
+    pub open_dir: String,
+    pub lock_type: String,
+    pub sheet_no: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct DoorQueueItem {
@@ -25,6 +40,9 @@ pub struct DoorQueueItem {
     pub grain_locked: bool,
     pub two_sided: bool,
     pub template: DoorTemplate,
+    pub order_id: Option<i64>,
+    pub order_code: String,
+    pub unit_labels: Vec<UnitQrLabel>,
 }
 
 impl DoorQueueItem {
@@ -48,6 +66,9 @@ impl DoorQueueItem {
             grain_locked,
             two_sided: true,
             template: tpl.clone(),
+            order_id: None,
+            order_code: String::new(),
+            unit_labels: Vec::new(),
         }
     }
 }

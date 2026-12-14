@@ -6,14 +6,18 @@ mod cloud_sync;
 mod fonts;
 mod job_modal;
 mod nesting_gcode_tab;
+mod order_process_bar;
 #[cfg(feature = "mn-sql")]
 mod order_workflow_tab;
 mod orders_tab;
 mod panels;
+mod production_order_gate;
+mod qr_label_print;
 mod section_canvas;
 mod settings_tab;
 mod state;
 mod top_tabs;
+mod ui_layout;
 
 use crate::cloud_sync::{
     CloudSyncState, draw_license_gate_overlay, draw_license_update_modal, draw_status_bar_badges,
@@ -32,11 +36,19 @@ use crate::order_workflow_tab::{
     OrderWorkflowState, draw_order_workflow_tab, draw_workflow_sync_settings,
 };
 use crate::orders_tab::{CloudOrderState, draw_orders_tab};
-use crate::panels::{draw_left_panel, draw_right_panel};
+use crate::panels::{draw_left_panel, draw_right_panel, draw_right_panel_with_action};
+use crate::production_order_gate::{
+    ProductionOrderGateState, draw_production_checklist_panel, draw_production_order_gate,
+    draw_production_order_header_bar,
+};
 use crate::section_canvas::draw_composite_section_panel;
 use crate::settings_tab::{SettingsTabState, draw_settings_tab_with_workflow};
 use crate::state::{AppTab, StudioState};
 use crate::top_tabs::draw_top_tab_bar;
+use crate::ui_layout::{
+    PROD_LEFT_MAX_W, PROD_LEFT_MIN_W, PROD_RIGHT_MAX_W, PROD_RIGHT_MIN_W, UiLayout,
+    UiLayoutManager, with_locked_panel_rect,
+};
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, Vec2};
 use mn_builder_export::{
     build_door_geometry,
@@ -52,6 +64,9 @@ use std::sync::Arc;
 const ICON_PNG: &[u8] = include_bytes!("../assets/chinhuei_logo.png");
 
 #[cfg(feature = "mn-sql")]
+const SHOW_WORKFLOW_7STEPS_SUBTAB: bool = false;
+
+#[cfg(feature = "mn-sql")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OrderSubTab {
     WebOrders,
@@ -65,33 +80,41 @@ struct MnDoorApp {
     logo_tex: Option<egui::TextureHandle>,
     cloud: CloudSyncState,
     orders: CloudOrderState,
+    prod_gate: ProductionOrderGateState,
     #[cfg(feature = "mn-sql")]
     order_sub_tab: OrderSubTab,
     #[cfg(feature = "mn-sql")]
     workflow: OrderWorkflowState,
+    ui_layout: UiLayoutManager,
 }
 
 impl MnDoorApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial_layout: UiLayout) -> Self {
         install_fonts_and_style(&cc.egui_ctx);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
         let cloud = CloudSyncState::new(cc.egui_ctx.clone());
         let (loaded_settings, active_idx, note) = load_mn_door_settings();
+        let mut nesting =
+            NestingGcodeState::from_loaded(loaded_settings.cnc_profiles, active_idx, note.clone());
+        nesting.bottom_jobs_collapsed = initial_layout.nesting_bottom_collapsed;
+        let mut orders = CloudOrderState::new();
+        orders.apply_layout(
+            initial_layout.orders_left_width,
+            initial_layout.orders_left_collapsed,
+        );
         Self {
             state: StudioState::load_initial(),
-            nesting: NestingGcodeState::from_loaded(
-                loaded_settings.cnc_profiles,
-                active_idx,
-                note.clone(),
-            ),
+            nesting,
             settings: SettingsTabState::new(loaded_settings.label_settings, note),
             logo_tex,
             cloud,
-            orders: CloudOrderState::new(),
+            orders,
+            prod_gate: ProductionOrderGateState::load_initial(),
             #[cfg(feature = "mn-sql")]
             order_sub_tab: OrderSubTab::WebOrders,
             #[cfg(feature = "mn-sql")]
             workflow: OrderWorkflowState::load_initial(),
+            ui_layout: UiLayoutManager::new(initial_layout),
         }
     }
 }
@@ -99,13 +122,16 @@ impl MnDoorApp {
 impl eframe::App for MnDoorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.ui_layout.sync_viewport(&ctx);
         self.cloud.poll(&ctx);
         if self.cloud.pending_restart {
+            self.ui_layout.flush_if_dirty();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         self.state.allow_gcode_export = self.cloud.has_permission("gcode.export");
         self.orders.poll(&ctx, &self.cloud, &mut self.state);
+        self.prod_gate.sync_with_orders(&mut self.orders, &mut self.state);
         #[cfg(not(feature = "mn-sql"))]
         {
             self.nesting.active_order_summary = self.orders.active_order_badge();
@@ -171,37 +197,120 @@ impl eframe::App for MnDoorApp {
 
         match self.state.active_tab {
             AppTab::Production => {
-                let avail_w = ctx.content_rect().width();
-                let left_w = (avail_w * 0.24).clamp(260.0, 350.0);
-                let right_w = (avail_w * 0.25).clamp(285.0, 410.0);
+                if self.prod_gate.is_gate_open() {
+                    draw_production_order_gate(
+                        ui,
+                        &ctx,
+                        &mut self.orders,
+                        &self.cloud,
+                        &mut self.state,
+                        &mut self.prod_gate,
+                    );
+                } else {
+                    draw_production_order_header_bar(
+                        ui,
+                        &self.cloud,
+                        &mut self.state,
+                        &mut self.prod_gate,
+                    );
+
+                    let avail_w = ctx.content_rect().width();
+                let left_w = self
+                    .ui_layout
+                    .data
+                    .production_left_width
+                    .unwrap_or_else(|| (avail_w * 0.24).clamp(260.0, 350.0))
+                    .clamp(PROD_LEFT_MIN_W, PROD_LEFT_MAX_W);
+                let right_w = self
+                    .ui_layout
+                    .data
+                    .production_right_width
+                    .unwrap_or_else(|| (avail_w * 0.25).clamp(285.0, 410.0))
+                    .clamp(PROD_RIGHT_MIN_W, PROD_RIGHT_MAX_W);
 
                 let side_frame = egui::Frame::new()
                     .fill(COLOR_PANEL)
                     .stroke(Stroke::new(1.0, COLOR_LINE))
                     .inner_margin(egui::Margin::same(0));
 
-                egui::Panel::left("left_templates_pane")
+                let prev_tpl_sig = (
+                    self.state.working.id.clone(),
+                    self.state.working.name.clone(),
+                    self.state.active_id.clone(),
+                    self.state.working.shapes.len(),
+                    self.state.working.params.width.to_bits(),
+                    self.state.working.params.height.to_bits(),
+                    self.state.working.params.frame_depth.to_bits(),
+                    self.state.working.params.frame_width.to_bits(),
+                    self.state.working.params.tech_gap.to_bits(),
+                    self.state.working.params.floor_gap.to_bits(),
+                    self.state.working.params.hinge_gap.to_bits(),
+                    self.state.working.params.lock_gap.to_bits(),
+                );
+                let left_resp = egui::Panel::left("left_templates_pane")
                     .frame(side_frame)
                     .resizable(true)
                     .default_size(left_w)
-                    .min_size(245.0)
-                    .max_size(400.0)
+                    .min_size(PROD_LEFT_MIN_W)
+                    .max_size(PROD_LEFT_MAX_W)
                     .show(ui, |ui| {
-                        draw_left_panel(ui, &mut self.state);
+                        with_locked_panel_rect(ui, |ui| draw_left_panel(ui, &mut self.state));
                     });
+                self.ui_layout
+                    .set_production_left_width(left_resp.response.rect.width());
+                let cur_tpl_sig = (
+                    self.state.working.id.clone(),
+                    self.state.working.name.clone(),
+                    self.state.active_id.clone(),
+                    self.state.working.shapes.len(),
+                    self.state.working.params.width.to_bits(),
+                    self.state.working.params.height.to_bits(),
+                    self.state.working.params.frame_depth.to_bits(),
+                    self.state.working.params.frame_width.to_bits(),
+                    self.state.working.params.tech_gap.to_bits(),
+                    self.state.working.params.floor_gap.to_bits(),
+                    self.state.working.params.hinge_gap.to_bits(),
+                    self.state.working.params.lock_gap.to_bits(),
+                );
+                if cur_tpl_sig != prev_tpl_sig && self.prod_gate.is_order_workspace() {
+                    self.prod_gate.enforce_active_order_specs(&mut self.state);
+                }
 
-                let mut add_door_to_nesting = false;
-                egui::Panel::right("right_params_pane")
+                let mut action_clicked = false;
+                let in_order_workspace = self.prod_gate.is_order_workspace();
+                let right_resp = egui::Panel::right("right_params_pane")
                     .frame(side_frame)
                     .resizable(true)
                     .default_size(right_w)
-                    .min_size(275.0)
-                    .max_size(450.0)
+                    .min_size(PROD_RIGHT_MIN_W)
+                    .max_size(PROD_RIGHT_MAX_W)
                     .show(ui, |ui| {
-                        add_door_to_nesting = draw_right_panel(ui, &mut self.state);
+                        action_clicked = with_locked_panel_rect(ui, |ui| {
+                            if in_order_workspace {
+                                draw_right_panel_with_action(
+                                    ui,
+                                    &mut self.state,
+                                    "Xác Nhận",
+                                    "Xác nhận hoàn thành cánh hiện tại theo đơn hàng, lưu chuẩn cánh và đồng bộ Nesting & Gcode",
+                                )
+                            } else {
+                                draw_right_panel(ui, &mut self.state)
+                            }
+                        });
                     });
-                if add_door_to_nesting {
-                    self.nesting.add_door_from_studio(&mut self.state);
+                self.ui_layout
+                    .set_production_right_width(right_resp.response.rect.width());
+                if action_clicked {
+                    if in_order_workspace {
+                        self.prod_gate.confirm_active_item(
+                            &mut self.state,
+                            &mut self.nesting,
+                            &self.cloud,
+                            &self.orders,
+                        );
+                    } else {
+                        self.nesting.add_door_from_studio(&mut self.state);
+                    }
                 }
 
                 egui::CentralPanel::default()
@@ -213,6 +322,14 @@ impl eframe::App for MnDoorApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         canvas_2d::draw_cad_toolbar(ui, &mut self.state);
+                        draw_production_checklist_panel(
+                            ui,
+                            &ctx,
+                            &self.cloud,
+                            &mut self.state,
+                            &mut self.nesting,
+                            &mut self.prod_gate,
+                        );
 
                         let box_avail_h = ui.available_height();
                         egui::Frame::new()
@@ -242,10 +359,11 @@ impl eframe::App for MnDoorApp {
                             });
                     });
 
-                show_job_assign_modal(&ctx, &mut self.state);
+                    show_job_assign_modal(&ctx, &mut self.state);
+                }
             }
             AppTab::NestingGcode => {
-                draw_nesting_gcode_tab(ui, &mut self.state, &mut self.nesting);
+                draw_nesting_gcode_tab(ui, &mut self.state, &mut self.nesting, &mut self.ui_layout);
             }
             AppTab::Settings => {
                 #[cfg(feature = "mn-sql")]
@@ -274,55 +392,69 @@ impl eframe::App for MnDoorApp {
             AppTab::OrderInfo => {
                 #[cfg(feature = "mn-sql")]
                 {
-                    egui::Panel::top("order_info_subtabs")
-                        .frame(
-                            egui::Frame::new()
-                                .fill(COLOR_PANEL_SUB)
-                                .stroke(Stroke::new(1.0, COLOR_LINE))
-                                .inner_margin(egui::Margin::symmetric(12, 6)),
-                        )
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let web_active = self.order_sub_tab == OrderSubTab::WebOrders;
-                                let web_btn = if web_active {
-                                    mn_primary_button("Đơn Hàng (Web & Server)", 12.0)
-                                } else {
-                                    mn_secondary_button("Đơn Hàng (Web & Server)", 12.0)
-                                };
-                                if ui.add(web_btn).clicked() {
-                                    self.order_sub_tab = OrderSubTab::WebOrders;
-                                }
+                    if SHOW_WORKFLOW_7STEPS_SUBTAB {
+                        egui::Panel::top("order_info_subtabs")
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(COLOR_PANEL_SUB)
+                                    .stroke(Stroke::new(1.0, COLOR_LINE))
+                                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                            )
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let web_active = self.order_sub_tab == OrderSubTab::WebOrders;
+                                    let web_btn = if web_active {
+                                        mn_primary_button("Đơn Hàng (Web & Server)", 12.0)
+                                    } else {
+                                        mn_secondary_button("Đơn Hàng (Web & Server)", 12.0)
+                                    };
+                                    if ui.add(web_btn).clicked() {
+                                        self.order_sub_tab = OrderSubTab::WebOrders;
+                                    }
 
-                                let wf_active = self.order_sub_tab == OrderSubTab::Workflow7Steps;
-                                let wf_btn = if wf_active {
-                                    mn_primary_button("Quy trình 7 bước (MN_SQL)", 12.0)
-                                } else {
-                                    mn_secondary_button("Quy trình 7 bước (MN_SQL)", 12.0)
-                                };
-                                if ui.add(wf_btn).clicked() {
-                                    self.order_sub_tab = OrderSubTab::Workflow7Steps;
-                                }
+                                    let wf_active =
+                                        self.order_sub_tab == OrderSubTab::Workflow7Steps;
+                                    let wf_btn = if wf_active {
+                                        mn_primary_button("Quy trình 7 bước (MN_SQL)", 12.0)
+                                    } else {
+                                        mn_secondary_button("Quy trình 7 bước (MN_SQL)", 12.0)
+                                    };
+                                    if ui.add(wf_btn).clicked() {
+                                        self.order_sub_tab = OrderSubTab::Workflow7Steps;
+                                    }
+                                });
                             });
-                        });
-                    match self.order_sub_tab {
-                        OrderSubTab::WebOrders => {
-                            draw_orders_tab(
-                                ui,
-                                &mut self.state,
-                                &mut self.nesting,
-                                &self.cloud,
-                                &mut self.orders,
-                            );
+                        match self.order_sub_tab {
+                            OrderSubTab::WebOrders => {
+                                draw_orders_tab(
+                                    ui,
+                                    &mut self.state,
+                                    &mut self.nesting,
+                                    &self.cloud,
+                                    &mut self.orders,
+                                    &mut self.ui_layout,
+                                );
+                            }
+                            OrderSubTab::Workflow7Steps => {
+                                draw_order_workflow_tab(
+                                    ui,
+                                    &mut self.state,
+                                    &mut self.nesting,
+                                    &mut self.workflow,
+                                    &mut self.ui_layout,
+                                );
+                            }
                         }
-                        OrderSubTab::Workflow7Steps => {
-                            draw_order_workflow_tab(
-                                ui,
-                                &mut self.state,
-                                &mut self.nesting,
-                                &mut self.workflow,
-                            );
-                        }
+                    } else {
+                        draw_orders_tab(
+                            ui,
+                            &mut self.state,
+                            &mut self.nesting,
+                            &self.cloud,
+                            &mut self.orders,
+                            &mut self.ui_layout,
+                        );
                     }
                 }
                 #[cfg(not(feature = "mn-sql"))]
@@ -332,6 +464,7 @@ impl eframe::App for MnDoorApp {
                     &mut self.nesting,
                     &self.cloud,
                     &mut self.orders,
+                    &mut self.ui_layout,
                 );
             }
         }
@@ -360,6 +493,12 @@ impl eframe::App for MnDoorApp {
                         });
                 });
         }
+
+        self.ui_layout.flush_if_ready(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui_layout.flush_if_dirty();
     }
 }
 
@@ -554,10 +693,10 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1360.0, 820.0])
-        .with_min_inner_size([1024.0, 680.0])
-        .with_title("CHIN HUEI Door Studio");
+    let initial_layout = UiLayout::load();
+    let mut viewport = initial_layout.apply_to_viewport(
+        egui::ViewportBuilder::default().with_title("CHIN HUEI Door Studio"),
+    );
     if let Some(ic) = load_window_icon() {
         viewport = viewport.with_icon(ic);
     }
@@ -570,6 +709,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "CHIN HUEI Door Studio",
         options,
-        Box::new(|cc| Ok(Box::new(MnDoorApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(MnDoorApp::new(cc, initial_layout)))),
     )
 }

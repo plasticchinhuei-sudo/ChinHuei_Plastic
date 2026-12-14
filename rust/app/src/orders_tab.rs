@@ -8,19 +8,31 @@ mod order_xlsx;
 use crate::cloud_sync::CloudSyncState;
 use crate::fonts::{
     COLOR_BG, COLOR_BRAND_RED, COLOR_BRAND_RED_SOFT, COLOR_BRAND_ROSE_SOFT, COLOR_DANGER,
-    COLOR_GOOD, COLOR_INK, COLOR_LINE, COLOR_MUTED, COLOR_PANEL, COLOR_PANEL_SUB, COLOR_PRIMARY,
-    COLOR_PRIMARY_SOFT, bold_font, bold_text, brand_text, mn_brand_red_button, mn_danger_button,
-    mn_primary_button, mn_secondary_button,
+    COLOR_GOOD, COLOR_INK, COLOR_LINE, COLOR_LINE_DARK, COLOR_MUTED, COLOR_PANEL, COLOR_PANEL_SUB,
+    COLOR_PRIMARY, COLOR_PRIMARY_SOFT, bold_font, bold_text, brand_text, mn_brand_red_button,
+    mn_danger_button, mn_primary_button, mn_secondary_button,
 };
 use crate::nesting_gcode_tab::NestingGcodeState;
+use crate::order_process_bar::{
+    OrderProcessStore, RemoteDeltaEvent, RemoteOrderTracking, RemoteTrackingOrder,
+    WorkflowBarAction, actor_name_from_cloud, draw_order_process_bar,
+    draw_remote_order_process_bar,
+};
+use crate::qr_label_print::{QrLabelSize, open_qr_labels_in_browser_with_size};
 use crate::state::{AppTab, StudioState};
+use crate::ui_layout::{
+    ORDERS_LEFT_DEFAULT_W, ORDERS_LEFT_MAX_W, ORDERS_LEFT_MIN_W, UiLayoutManager,
+    with_locked_panel_rect,
+};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use mn_door_model::{DoorTemplate, round1};
+use mn_gcode_engine::UnitQrLabel;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -28,6 +40,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[allow(dead_code)]
 pub const FACTORY_DOOR_PRODUCTS: &[&str] = &[
     "Cửa phẳng",
     "Cửa nẹp kim loại 1 sọc",
@@ -47,6 +60,232 @@ pub const FACTORY_DOOR_PRODUCTS: &[&str] = &[
     "Cửa vòm cung",
     "Cửa vòm cung có kính",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogDoorKind {
+    Flat,
+    Metal1,
+    Metal2,
+    Metal3V,
+    Metal3H,
+    GlassLong,
+    GlassSmall,
+    Louver,
+    Mold1,
+    Mold2,
+    Mold3,
+    EmbossArch2,
+    EmbossArch1,
+    EmbossRect2,
+    Emboss6,
+    ArchFlat,
+    ArchGlass,
+}
+
+struct CatalogDoorEntry {
+    code: &'static str,
+    cat: &'static str,
+    desc: &'static str,
+    kind: CatalogDoorKind,
+}
+
+const CATALOG_DOOR_CATEGORIES: &[&str] = &[
+    "Cửa phẳng",
+    "Cửa nẹp kim loại",
+    "Cửa phẳng ô kính",
+    "Cửa phẳng nẹp chỉ nổi",
+    "Cửa phẳng hút huỳnh",
+    "Cửa vòm cung",
+];
+
+const CATALOG_DOOR_ENTRIES: &[CatalogDoorEntry] = &[
+    CatalogDoorEntry { code: "Cửa phẳng", cat: "Cửa phẳng", desc: "Cánh phẳng trơn tối giản", kind: CatalogDoorKind::Flat },
+    CatalogDoorEntry { code: "Cửa nẹp kim loại 1 sọc", cat: "Cửa nẹp kim loại", desc: "1 sọc kim loại dọc tay khóa", kind: CatalogDoorKind::Metal1 },
+    CatalogDoorEntry { code: "Cửa nẹp kim loại 2 sọc", cat: "Cửa nẹp kim loại", desc: "2 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal2 },
+    CatalogDoorEntry { code: "Cửa nẹp kim loại 3 sọc (3 sọc dọc)", cat: "Cửa nẹp kim loại", desc: "3 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal3V },
+    CatalogDoorEntry { code: "Cửa nẹp kim loại 3 sọc (1 dọc 2 ngang)", cat: "Cửa nẹp kim loại", desc: "1 sọc dọc + 2 sọc ngang", kind: CatalogDoorKind::Metal3H },
+    CatalogDoorEntry { code: "Cửa phẳng ô kính dài (150×1650)", cat: "Cửa phẳng ô kính", desc: "Ô kính dài lấy sáng", kind: CatalogDoorKind::GlassLong },
+    CatalogDoorEntry { code: "Cửa phẳng ô kính nhỏ (150×400)", cat: "Cửa phẳng ô kính", desc: "Ô kính nhỏ phía trên", kind: CatalogDoorKind::GlassSmall },
+    CatalogDoorEntry { code: "Cửa phẳng có lá sách 30×30", cat: "Cửa phẳng ô kính", desc: "Ô thông gió lá sách 30×30", kind: CatalogDoorKind::Louver },
+    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 1 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 1 ô lớn", kind: CatalogDoorKind::Mold1 },
+    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 2 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 2 ô", kind: CatalogDoorKind::Mold2 },
+    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 3 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 3 ô", kind: CatalogDoorKind::Mold3 },
+    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vòm 2 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vòm trên + vuông dưới", kind: CatalogDoorKind::EmbossArch2 },
+    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vòm 1 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vòm lượn 1 ô lớn", kind: CatalogDoorKind::EmbossArch1 },
+    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vuông 2 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vuông 2 ô cân đối", kind: CatalogDoorKind::EmbossRect2 },
+    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm cổ điển 6 ô 2×3", kind: CatalogDoorKind::Emboss6 },
+    CatalogDoorEntry { code: "Cửa vòm cung", cat: "Cửa vòm cung", desc: "Cửa vòm cung phẳng", kind: CatalogDoorKind::ArchFlat },
+    CatalogDoorEntry { code: "Cửa vòm cung có kính", cat: "Cửa vòm cung", desc: "Cửa vòm cung kết hợp ô kính", kind: CatalogDoorKind::ArchGlass },
+];
+
+#[inline]
+fn sync_item_door_type(item: &mut CloudOrderItem) {
+    if !item.door_code.trim().is_empty() {
+        item.door_type = infer_door_type(&item.door_code).into();
+    } else if item.door_type != "flat" && item.door_type != "cnc" {
+        item.door_type = default_door_type();
+    }
+}
+
+fn draw_catalog_door_thumbnail(ui: &mut egui::Ui, kind: CatalogDoorKind, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 3.0, COLOR_PANEL_SUB);
+    p.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, Color32::from_rgb(203, 213, 225)),
+        egui::StrokeKind::Inside,
+    );
+
+    let sc = (rect.width() / 58.0).min(rect.height() / 86.0);
+    let ox = rect.center().x - 29.0 * sc;
+    let oy = rect.center().y - 43.0 * sc;
+    let pt = |vx: f32, vy: f32| egui::Pos2::new(ox + vx * sc, oy + vy * sc);
+    let r_box = |x: f32, y: f32, w: f32, h: f32| {
+        egui::Rect::from_min_max(pt(x, y), pt(x + w, y + h))
+    };
+
+    let stroke_c = Color32::from_rgb(0x33, 0x44, 0x9C);
+    let fill_leaf = Color32::from_rgb(0xF5, 0xF7, 0xFF);
+    let metal_c = Color32::from_rgb(0x94, 0xA3, 0xB8);
+    let glass_c = Color32::from_rgb(0xC7, 0xDD, 0xF0);
+    let panel_c = Color32::WHITE;
+    let sw = (1.3 * sc).max(1.0);
+    let frame_st = Stroke::new((1.5 * sc).max(1.1), stroke_c);
+    let detail_st = Stroke::new(sw, stroke_c);
+
+    if matches!(kind, CatalogDoorKind::ArchFlat | CatalogDoorKind::ArchGlass) {
+        let mut poly = Vec::with_capacity(20);
+        poly.push(pt(9.0, 81.0));
+        for i in 0..=14 {
+            let t = i as f32 / 14.0;
+            let ang = std::f32::consts::PI * (1.0 - t);
+            let vx = 29.0 + 20.0 * ang.cos();
+            let vy = 25.0 - 20.0 * ang.sin();
+            poly.push(pt(vx, vy));
+        }
+        poly.push(pt(49.0, 81.0));
+        p.add(egui::Shape::convex_polygon(poly, fill_leaf, frame_st));
+    } else {
+        let leaf = r_box(9.0, 5.0, 40.0, 76.0);
+        p.rect_filled(leaf, 0.0, fill_leaf);
+        p.rect_stroke(leaf, 0.0, frame_st, egui::StrokeKind::Inside);
+    }
+
+    match kind {
+        CatalogDoorKind::Flat => {}
+        CatalogDoorKind::Metal1 => {
+            p.rect_filled(r_box(16.0, 9.0, 2.6, 68.0), 0.0, metal_c);
+        }
+        CatalogDoorKind::Metal2 => {
+            p.rect_filled(r_box(16.0, 9.0, 2.4, 68.0), 0.0, metal_c);
+            p.rect_filled(r_box(22.0, 9.0, 2.4, 68.0), 0.0, metal_c);
+        }
+        CatalogDoorKind::Metal3V => {
+            for vx in [15.0, 21.0, 27.0] {
+                p.rect_filled(r_box(vx, 9.0, 2.2, 68.0), 0.0, metal_c);
+            }
+        }
+        CatalogDoorKind::Metal3H => {
+            p.rect_filled(r_box(16.0, 9.0, 2.4, 68.0), 0.0, metal_c);
+            p.rect_filled(r_box(20.0, 34.0, 26.0, 2.2), 0.0, metal_c);
+            p.rect_filled(r_box(20.0, 50.0, 26.0, 2.2), 0.0, metal_c);
+        }
+        CatalogDoorKind::GlassLong => {
+            let g = r_box(30.0, 12.0, 10.0, 62.0);
+            p.rect_filled(g, 0.0, glass_c);
+            p.rect_stroke(g, 0.0, detail_st, egui::StrokeKind::Inside);
+        }
+        CatalogDoorKind::GlassSmall => {
+            let g = r_box(29.0, 12.0, 12.0, 20.0);
+            p.rect_filled(g, 0.0, glass_c);
+            p.rect_stroke(g, 0.0, detail_st, egui::StrokeKind::Inside);
+        }
+        CatalogDoorKind::Louver => {
+            let lv = r_box(17.0, 51.0, 24.0, 22.0);
+            p.rect_filled(lv, 0.0, Color32::from_rgb(0xE2, 0xE8, 0xF0));
+            p.rect_stroke(lv, 0.0, detail_st, egui::StrokeKind::Inside);
+            for y in [55.0, 59.0, 63.0, 67.0] {
+                p.line_segment([pt(19.0, y), pt(39.0, y)], detail_st);
+            }
+        }
+        CatalogDoorKind::Mold1 => {
+            let m = r_box(15.0, 12.0, 28.0, 62.0);
+            p.rect_filled(m, 0.0, panel_c);
+            p.rect_stroke(m, 0.0, detail_st, egui::StrokeKind::Inside);
+        }
+        CatalogDoorKind::Mold2 => {
+            for (y, h) in [(12.0, 34.0), (50.0, 24.0)] {
+                let m = r_box(15.0, y, 28.0, h);
+                p.rect_filled(m, 0.0, panel_c);
+                p.rect_stroke(m, 0.0, detail_st, egui::StrokeKind::Inside);
+            }
+        }
+        CatalogDoorKind::Mold3 => {
+            for (y, h) in [(12.0, 26.0), (41.0, 10.0), (54.0, 20.0)] {
+                let m = r_box(15.0, y, 28.0, h);
+                p.rect_filled(m, 0.0, panel_c);
+                p.rect_stroke(m, 0.0, detail_st, egui::StrokeKind::Inside);
+            }
+        }
+        CatalogDoorKind::EmbossArch2 => {
+            let mut poly = Vec::with_capacity(14);
+            poly.push(pt(16.0, 44.0));
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                let ang = std::f32::consts::PI * (1.0 - t);
+                poly.push(pt(29.0 + 13.0 * ang.cos(), 22.0 - 7.0 * ang.sin()));
+            }
+            poly.push(pt(42.0, 44.0));
+            p.add(egui::Shape::convex_polygon(poly, panel_c, detail_st));
+            let b = r_box(16.0, 49.0, 26.0, 23.0);
+            p.rect_filled(b, 0.0, panel_c);
+            p.rect_stroke(b, 0.0, detail_st, egui::StrokeKind::Inside);
+        }
+        CatalogDoorKind::EmbossArch1 => {
+            let mut poly = Vec::with_capacity(16);
+            poly.push(pt(16.0, 70.0));
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                let ang = std::f32::consts::PI * (1.0 - t);
+                poly.push(pt(29.0 + 13.0 * ang.cos(), 22.0 - 7.0 * ang.sin()));
+            }
+            poly.push(pt(42.0, 70.0));
+            p.add(egui::Shape::convex_polygon(poly, panel_c, detail_st));
+        }
+        CatalogDoorKind::EmbossRect2 => {
+            for (y, h) in [(13.0, 27.0), (45.0, 27.0)] {
+                let b = r_box(16.0, y, 26.0, h);
+                p.rect_filled(b, 0.0, panel_c);
+                p.rect_stroke(b, 0.0, detail_st, egui::StrokeKind::Inside);
+            }
+        }
+        CatalogDoorKind::Emboss6 => {
+            for (y, h) in [(12.0, 16.0), (32.0, 16.0), (52.0, 20.0)] {
+                for x in [15.0, 31.0] {
+                    let b = r_box(x, y, 12.0, h);
+                    p.rect_filled(b, 0.0, panel_c);
+                    p.rect_stroke(b, 0.0, detail_st, egui::StrokeKind::Inside);
+                }
+            }
+        }
+        CatalogDoorKind::ArchFlat => {}
+        CatalogDoorKind::ArchGlass => {
+            let mut poly = Vec::with_capacity(16);
+            poly.push(pt(16.0, 71.0));
+            for i in 0..=12 {
+                let t = i as f32 / 12.0;
+                let ang = std::f32::consts::PI * (1.0 - t);
+                poly.push(pt(29.0 + 13.0 * ang.cos(), 30.0 - 13.0 * ang.sin()));
+            }
+            poly.push(pt(42.0, 71.0));
+            p.add(egui::Shape::convex_polygon(poly, glass_c, detail_st));
+        }
+    }
+
+    p.circle_filled(pt(14.5, 43.0), (2.2 * sc).max(1.8), COLOR_BRAND_RED);
+}
 
 pub const FACTORY_COLOR_SWATCHES: &[(&str, [u8; 3])] = &[
     ("CH05 - W06", [152, 118, 90]),
@@ -98,6 +337,32 @@ where
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn de_usize_0<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<usize>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+pub fn infer_door_type(door_code: &str) -> &'static str {
+    let low = door_code.to_lowercase();
+    let cnc_kw = [
+        "cnc", "huỳnh", "huynh", "hút", "hut", "thuvien", "tvc", "vòm", "vom", "kính", "kinh",
+        "lá sách", "la sach", "khắc", "khac", "rãnh", "ranh",
+    ];
+    if cnc_kw.iter().any(|k| low.contains(k)) {
+        return "cnc";
+    }
+    if low.contains("phẳng") || low.contains("phang") || low.contains("flush") {
+        return "flat";
+    }
+    "cnc"
+}
+
+fn default_door_type() -> String {
+    "cnc".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudOrderItem {
     #[serde(default)]
@@ -106,6 +371,8 @@ pub struct CloudOrderItem {
     pub stt: usize,
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub door_code: String,
+    #[serde(default = "default_door_type", deserialize_with = "de_string_or_empty")]
+    pub door_type: String,
     #[serde(default = "default_qty", deserialize_with = "de_f64_1")]
     pub qty: f64,
     #[serde(default = "default_unit", deserialize_with = "de_string_or_empty")]
@@ -158,6 +425,7 @@ impl Default for CloudOrderItem {
             id: 0,
             stt: 1,
             door_code: String::new(),
+            door_type: default_door_type(),
             qty: 1.0,
             unit: default_unit(),
             line_total: 0.0,
@@ -227,6 +495,26 @@ pub struct CloudOrder {
     #[serde(default = "default_status", deserialize_with = "de_string_or_empty")]
     pub status: String,
     #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub workflow_stage: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub sale_confirmed_by: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub sale_confirmed_at: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub tech_prepared_by: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub tech_prepared_at: String,
+    #[serde(default, deserialize_with = "de_usize_0")]
+    pub total_units: usize,
+    #[serde(default, deserialize_with = "de_usize_0")]
+    pub completed_units: usize,
+    #[serde(default, deserialize_with = "de_usize_0")]
+    pub warehouse_in_units: usize,
+    #[serde(default, deserialize_with = "de_usize_0")]
+    pub warehouse_out_units: usize,
+    #[serde(default, deserialize_with = "de_usize_0")]
+    pub open_issue_count: usize,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
     pub created_by_account: String,
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub created_at: String,
@@ -289,6 +577,16 @@ impl Default for CloudOrder {
             lock_gap: default_lock_gap(),
             total_amount: 0.0,
             status: default_status(),
+            workflow_stage: String::new(),
+            sale_confirmed_by: String::new(),
+            sale_confirmed_at: String::new(),
+            tech_prepared_by: String::new(),
+            tech_prepared_at: String::new(),
+            total_units: 0,
+            completed_units: 0,
+            warehouse_in_units: 0,
+            warehouse_out_units: 0,
+            open_issue_count: 0,
             created_by_account: String::new(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -312,13 +610,14 @@ pub fn frame_depth_from_wall(wall_thick: f64) -> Option<f64> {
 }
 
 pub fn compute_item_specs(order: &CloudOrder, item: &mut CloudOrderItem) {
-    let d7 = order.frame_thick.max(0.0);
     let d8 = order.tech_gap.max(0.0);
-    let d9 = order.floor_gap.max(0.0);
-    let d10 = order.hinge_gap.max(0.0);
-    let d11 = order.lock_gap.max(0.0);
-    let deduct_w = 2.0 * (d7 + d8) + d10 + d11;
-    let deduct_h = d7 + d8 + d9;
+    let (deduct_w, deduct_h) = mn_door_model::chin_huei_opening_deductions(
+        order.frame_thick,
+        order.tech_gap,
+        order.floor_gap,
+        order.hinge_gap,
+        order.lock_gap,
+    );
 
     let open_w = item.opening_w.max(0.0);
     let open_h = item.opening_h.max(0.0);
@@ -383,6 +682,7 @@ impl CloudOrder {
         };
         for (idx, it) in self.items.iter_mut().enumerate() {
             it.stt = idx + 1;
+            sync_item_door_type(it);
             compute_item_specs(&tech_snapshot, it);
         }
         self.total_amount = self.items.iter().map(|i| i.line_total.max(0.0)).sum();
@@ -397,16 +697,38 @@ impl CloudOrder {
 }
 
 enum OrderEvent {
-    Listed(Result<Vec<CloudOrder>, String>),
+    Listed {
+        res: Result<(Vec<CloudOrder>, Option<i64>), String>,
+        silent: bool,
+    },
     Saved(Result<Box<CloudOrder>, String>),
     StatusUpdated(Result<(i64, String), String>),
     Deleted(Result<i64, String>),
+    TrackingLoaded(Result<(i64, RemoteOrderTracking, Option<i64>), String>),
+    WorkflowActionDone(Result<(String, RemoteOrderTracking, Option<QrLabelSize>, Option<i64>), String>),
+    DeltaPulled(Result<(i64, Vec<RemoteDeltaEvent>), String>),
+}
+
+#[derive(Deserialize)]
+struct TrackingResp {
+    ok: Option<bool>,
+    error: Option<String>,
+    latest_seq: Option<i64>,
+    tracking: Option<RemoteOrderTracking>,
+}
+
+#[derive(Deserialize)]
+struct DeltaResp {
+    ok: Option<bool>,
+    latest_seq: Option<i64>,
+    events: Option<Vec<RemoteDeltaEvent>>,
 }
 
 #[derive(Deserialize)]
 struct OrdersListResp {
     ok: Option<bool>,
     error: Option<String>,
+    latest_seq: Option<i64>,
     orders: Option<Vec<CloudOrder>>,
 }
 
@@ -423,9 +745,9 @@ struct SimpleOkResp {
     error: Option<String>,
 }
 
-const DEFAULT_LEFT_PANE_W: f32 = 235.0;
-const MIN_LEFT_PANE_W: f32 = 180.0;
-const MAX_LEFT_PANE_W: f32 = 420.0;
+const DEFAULT_LEFT_PANE_W: f32 = ORDERS_LEFT_DEFAULT_W;
+const MIN_LEFT_PANE_W: f32 = ORDERS_LEFT_MIN_W;
+const MAX_LEFT_PANE_W: f32 = ORDERS_LEFT_MAX_W;
 const COLLAPSED_LEFT_PANE_W: f32 = 36.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -486,6 +808,122 @@ fn save_orders_pane_layout(layout: &OrdersPaneLayout) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastOrderItemPreset {
+    #[serde(deserialize_with = "de_string_or_empty")]
+    pub door_code: String,
+    #[serde(deserialize_with = "de_f64_0")]
+    pub opening_w: f64,
+    #[serde(deserialize_with = "de_f64_0")]
+    pub opening_h: f64,
+    #[serde(deserialize_with = "de_f64_0")]
+    pub wall_thick: f64,
+    #[serde(deserialize_with = "de_f64_0")]
+    pub qty: f64,
+    #[serde(deserialize_with = "de_string_or_empty")]
+    pub color_code: String,
+    #[serde(deserialize_with = "de_string_or_empty")]
+    pub open_dir: String,
+    #[serde(deserialize_with = "de_string_or_empty")]
+    pub lock_type: String,
+    pub frame_long_override: Option<f64>,
+    pub frame_short_override: Option<f64>,
+}
+
+impl Default for LastOrderItemPreset {
+    fn default() -> Self {
+        Self {
+            door_code: String::new(),
+            opening_w: 0.0,
+            opening_h: 0.0,
+            wall_thick: 0.0,
+            qty: 1.0,
+            color_code: String::new(),
+            open_dir: String::new(),
+            lock_type: String::new(),
+            frame_long_override: None,
+            frame_short_override: None,
+        }
+    }
+}
+
+impl LastOrderItemPreset {
+    pub fn sanitized(mut self) -> Self {
+        let clean_nn = |v: f64| if v.is_finite() && v >= 0.0 { v } else { 0.0 };
+        self.opening_w = clean_nn(self.opening_w);
+        self.opening_h = clean_nn(self.opening_h);
+        self.wall_thick = clean_nn(self.wall_thick);
+        self.qty = clean_nn(self.qty);
+        self.frame_long_override = self
+            .frame_long_override
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        self.frame_short_override = self
+            .frame_short_override
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        self
+    }
+
+    pub fn from_item(item: &CloudOrderItem) -> Self {
+        Self {
+            door_code: item.door_code.trim().to_string(),
+            opening_w: item.opening_w,
+            opening_h: item.opening_h,
+            wall_thick: item.wall_thick,
+            qty: item.qty,
+            color_code: item.color_code.trim().to_string(),
+            open_dir: item.open_dir.trim().to_string(),
+            lock_type: item.lock_type.trim().to_string(),
+            frame_long_override: item.frame_long_override,
+            frame_short_override: item.frame_short_override,
+        }
+        .sanitized()
+    }
+}
+
+fn last_item_preset_path() -> std::path::PathBuf {
+    orders_pane_layout_path()
+        .parent()
+        .map(|p| p.join("orders_last_item_preset.json"))
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(
+                r"C:\Users\Public\ChinHuei_Door_Studio\orders_last_item_preset.json",
+            )
+        })
+}
+
+fn load_last_item_preset_from(path: &Path) -> Option<LastOrderItemPreset> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LastOrderItemPreset>(&raw).ok())
+        .map(LastOrderItemPreset::sanitized)
+}
+
+fn save_last_item_preset_to(path: &Path, preset: &LastOrderItemPreset) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let clean = preset.clone().sanitized();
+    let Ok(json) = serde_json::to_string_pretty(&clean) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &json).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, &json);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum OrderChecklistSyncEvent {
+    Saved(CloudOrder),
+    Deleted(i64),
+}
+
 pub struct CloudOrderState {
     pub orders: Vec<CloudOrder>,
     pub selected_id: Option<i64>,
@@ -505,7 +943,21 @@ pub struct CloudOrderState {
     pub busy: bool,
     pub status_note: String,
     pub status_is_err: bool,
-    initial_fetched: bool,
+    pub process_store: OrderProcessStore,
+    pub active_tracking: Option<RemoteOrderTracking>,
+    pub details_expanded: bool,
+    pub tracking_busy: bool,
+    last_delta_seq: i64,
+    last_delta_poll: Instant,
+    delta_initialized: bool,
+    delta_in_flight: bool,
+    pub initial_fetched: bool,
+    pub last_item_preset: Option<LastOrderItemPreset>,
+    pub door_picker_open: bool,
+    door_picker_cat: String,
+    door_picker_search: String,
+    pub(crate) pending_production_open: Option<(CloudOrder, usize)>,
+    pub(crate) checklist_events: Vec<OrderChecklistSyncEvent>,
     tx: Sender<OrderEvent>,
     rx: Receiver<OrderEvent>,
 }
@@ -514,7 +966,8 @@ impl CloudOrderState {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let layout = load_orders_pane_layout();
-        Self {
+        let last_item_preset = load_last_item_preset_from(&last_item_preset_path());
+        let mut s = Self {
             orders: Vec::new(),
             selected_id: None,
             draft: CloudOrder::new_draft(),
@@ -533,10 +986,38 @@ impl CloudOrderState {
             busy: false,
             status_note: "Sẵn sàng đồng bộ đơn hàng từ Server.".into(),
             status_is_err: false,
+            process_store: OrderProcessStore::load(),
+            active_tracking: None,
+            details_expanded: true,
+            tracking_busy: false,
+            last_delta_seq: 0,
+            last_delta_poll: Instant::now(),
+            delta_initialized: false,
+            delta_in_flight: false,
             initial_fetched: false,
+            last_item_preset,
+            door_picker_open: false,
+            door_picker_cat: "Tất cả".into(),
+            door_picker_search: String::new(),
+            pending_production_open: None,
+            checklist_events: Vec::new(),
             tx,
             rx,
-        }
+        };
+        s.reset_row_editor_from_preset();
+        s
+    }
+
+    pub fn apply_layout(&mut self, width: f32, collapsed: bool) {
+        let clamped_w = if width.is_finite() {
+            width.clamp(MIN_LEFT_PANE_W, MAX_LEFT_PANE_W)
+        } else {
+            DEFAULT_LEFT_PANE_W
+        };
+        self.left_pane_width = clamped_w;
+        self.left_pane_collapsed = collapsed;
+        self.last_saved_pane_width = clamped_w;
+        self.last_saved_pane_collapsed = collapsed;
     }
 
     pub fn reset_row_editor(&mut self) {
@@ -544,6 +1025,67 @@ impl CloudOrderState {
         self.item_editor = CloudOrderItem::default();
         self.editor_ov_long.clear();
         self.editor_ov_short.clear();
+    }
+
+    pub fn capture_last_item_preset_no_io(&mut self, item: &CloudOrderItem) {
+        self.last_item_preset = Some(LastOrderItemPreset::from_item(item));
+    }
+
+    pub fn capture_last_item_preset(&mut self, item: &CloudOrderItem) {
+        self.capture_last_item_preset_no_io(item);
+        if let Some(p) = &self.last_item_preset {
+            save_last_item_preset_to(&last_item_preset_path(), p);
+        }
+    }
+
+    pub fn reset_row_editor_from_preset(&mut self) {
+        self.editing_row_idx = None;
+        if let Some(p) = self.last_item_preset.clone() {
+            let p = p.sanitized();
+            self.editor_ov_long = p
+                .frame_long_override
+                .map(|v| {
+                    if v == 0.0 {
+                        "0".into()
+                    } else {
+                        fmt_comma(v)
+                    }
+                })
+                .unwrap_or_default();
+            self.editor_ov_short = p
+                .frame_short_override
+                .map(|v| {
+                    if v == 0.0 {
+                        "0".into()
+                    } else {
+                        fmt_comma(v)
+                    }
+                })
+                .unwrap_or_default();
+            let mut it = CloudOrderItem {
+                door_code: p.door_code,
+                opening_w: p.opening_w,
+                opening_h: p.opening_h,
+                wall_thick: p.wall_thick,
+                qty: p.qty,
+                color_code: p.color_code,
+                open_dir: p.open_dir,
+                lock_type: p.lock_type,
+                frame_long_override: p.frame_long_override,
+                frame_short_override: p.frame_short_override,
+                ..Default::default()
+            };
+            sync_item_door_type(&mut it);
+            self.item_editor = it;
+        } else {
+            self.reset_row_editor();
+        }
+    }
+
+    pub fn apply_picked_door_code(&mut self, code: &str) {
+        self.item_editor.door_code = code.trim().to_string();
+        sync_item_door_type(&mut self.item_editor);
+        self.door_picker_open = false;
     }
 
     pub fn select_row_for_edit(&mut self, idx: usize) {
@@ -604,48 +1146,106 @@ impl CloudOrderState {
 
         if !cloud.is_unlocked() {
             self.initial_fetched = false;
+            self.active_tracking = None;
+            self.last_delta_seq = 0;
+            self.delta_initialized = false;
+            self.delta_in_flight = false;
+        } else if self.initial_fetched {
+            ctx.request_repaint_after(Duration::from_secs(3));
+            if !self.delta_in_flight
+                && self.last_delta_poll.elapsed() >= Duration::from_secs(3)
+                && let Some((api_base, headers)) = auth_headers_from_cloud(cloud)
+            {
+                self.last_delta_poll = Instant::now();
+                self.delta_in_flight = true;
+                let since = self.last_delta_seq;
+                let bootstrap = !self.delta_initialized;
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = fetch_delta_remote(&api_base, &headers, since, bootstrap);
+                    let _ = tx.send(OrderEvent::DeltaPulled(res));
+                    ctx_c.request_repaint();
+                });
+            }
         }
 
         while let Ok(ev) = self.rx.try_recv() {
-            self.busy = false;
             match ev {
-                OrderEvent::Listed(Ok(list)) => {
-                    self.orders = list;
-                    self.status_is_err = false;
-                    self.status_note =
-                        format!("Đã đồng bộ {} đơn hàng từ Server.", self.orders.len());
-
-                    if let Some(sel_id) = self.selected_id {
-                        if let Some(found) = self.orders.iter().find(|o| o.id == sel_id).cloned() {
-                            self.draft = found;
-                        } else {
-                            self.selected_id = self.orders.first().map(|o| o.id);
-                            self.draft = self
-                                .orders
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(CloudOrder::new_draft);
-                        }
-                    } else if let Some(first) = self.orders.first().cloned() {
-                        self.selected_id = Some(first.id);
-                        self.draft = first;
+                OrderEvent::Listed {
+                    res: Ok((list, latest_seq)),
+                    silent,
+                } => {
+                    self.busy = false;
+                    if let Some(seq) = latest_seq {
+                        self.last_delta_seq = self.last_delta_seq.max(seq);
+                        self.delta_initialized = true;
                     }
-                    self.is_editing = false;
-                    self.show_advanced_fixed = false;
-                    self.reset_row_editor();
+                    self.orders = list;
+                    if !silent {
+                        self.status_is_err = false;
+                        self.status_note =
+                            format!("Đã đồng bộ {} đơn hàng từ Server.", self.orders.len());
+                    }
+
+                    if !silent || !self.is_editing {
+                        if let Some(sel_id) = self.selected_id {
+                            if let Some(found) = self.orders.iter().find(|o| o.id == sel_id).cloned()
+                            {
+                                self.draft = found;
+                            } else {
+                                self.selected_id = self.orders.first().map(|o| o.id);
+                                self.draft = self
+                                    .orders
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(CloudOrder::new_draft);
+                                if silent {
+                                    self.active_tracking = None;
+                                    if let Some(id) = self.selected_id.filter(|&i| i > 0) {
+                                        self.start_fetch_tracking(ctx, cloud, id);
+                                    }
+                                }
+                            }
+                        } else if let Some(first) = self.orders.first().cloned() {
+                            self.selected_id = Some(first.id);
+                            self.draft = first;
+                        }
+                        if !silent {
+                            self.is_editing = false;
+                            self.show_advanced_fixed = false;
+                            self.door_picker_open = false;
+                            self.reset_row_editor_from_preset();
+                            if let Some(id) = self.selected_id.filter(|&i| i > 0) {
+                                self.start_fetch_tracking(ctx, cloud, id);
+                            }
+                        }
+                    }
                 }
-                OrderEvent::Listed(Err(e)) => {
-                    self.status_is_err = true;
-                    self.status_note = e.clone();
-                    studio.notify(e, true);
+                OrderEvent::Listed {
+                    res: Err(e),
+                    silent,
+                } => {
+                    self.busy = false;
+                    if !silent {
+                        self.status_is_err = true;
+                        self.status_note = e.clone();
+                        studio.notify(e, true);
+                    }
                 }
                 OrderEvent::Saved(Ok(saved)) => {
+                    self.busy = false;
                     let saved = *saved;
+                    self.process_store
+                        .migrate_saved_order(saved.id, &saved.order_code);
+                    self.checklist_events
+                        .push(OrderChecklistSyncEvent::Saved(saved.clone()));
                     self.selected_id = Some(saved.id);
                     self.draft = saved.clone();
                     self.is_editing = false;
                     self.show_advanced_fixed = false;
-                    self.reset_row_editor();
+                    self.door_picker_open = false;
+                    self.reset_row_editor_from_preset();
                     if let Some(pos) = self.orders.iter().position(|o| o.id == saved.id) {
                         self.orders[pos] = saved.clone();
                     } else {
@@ -655,13 +1255,18 @@ impl CloudOrderState {
                     let msg = format!("Đã tải lên Server đơn hàng {}.", saved.order_code);
                     self.status_note = msg.clone();
                     studio.notify(msg, false);
+                    if saved.id > 0 {
+                        self.start_fetch_tracking(ctx, cloud, saved.id);
+                    }
                 }
                 OrderEvent::Saved(Err(e)) => {
+                    self.busy = false;
                     self.status_is_err = true;
                     self.status_note = e.clone();
                     studio.notify(e, true);
                 }
                 OrderEvent::StatusUpdated(Ok((id, next_status))) => {
+                    self.busy = false;
                     if let Some(pos) = self.orders.iter().position(|o| o.id == id) {
                         self.orders[pos].status = next_status.clone();
                     }
@@ -674,13 +1279,19 @@ impl CloudOrderState {
                     studio.notify(self.status_note.clone(), false);
                 }
                 OrderEvent::StatusUpdated(Err(e)) => {
+                    self.busy = false;
                     self.status_is_err = true;
                     self.status_note = e.clone();
                     studio.notify(e, true);
                 }
                 OrderEvent::Deleted(Ok(del_id)) => {
+                    self.busy = false;
+                    self.process_store.remove_order(del_id);
+                    self.checklist_events
+                        .push(OrderChecklistSyncEvent::Deleted(del_id));
                     self.orders.retain(|o| o.id != del_id);
                     if self.selected_id == Some(del_id) {
+                        self.active_tracking = None;
                         self.selected_id = self.orders.first().map(|o| o.id);
                         self.draft = self
                             .orders
@@ -689,16 +1300,103 @@ impl CloudOrderState {
                             .unwrap_or_else(CloudOrder::new_draft);
                         self.is_editing = false;
                         self.show_advanced_fixed = false;
-                        self.reset_row_editor();
+                        self.door_picker_open = false;
+                        self.reset_row_editor_from_preset();
+                        if let Some(id) = self.selected_id.filter(|&i| i > 0) {
+                            self.start_fetch_tracking(ctx, cloud, id);
+                        }
                     }
                     self.status_is_err = false;
                     self.status_note = format!("Đã xóa đơn hàng #{del_id}.");
                     studio.notify(self.status_note.clone(), false);
                 }
                 OrderEvent::Deleted(Err(e)) => {
+                    self.busy = false;
                     self.status_is_err = true;
                     self.status_note = e.clone();
                     studio.notify(e, true);
+                }
+                OrderEvent::TrackingLoaded(Ok((ord_id, tracking, latest_seq))) => {
+                    self.tracking_busy = false;
+                    if let Some(seq) = latest_seq {
+                        self.last_delta_seq = self.last_delta_seq.max(seq);
+                        self.delta_initialized = true;
+                    }
+                    if let Some(pos) = self.orders.iter().position(|o| o.id == ord_id) {
+                        sync_order_from_tracking(&mut self.orders[pos], &tracking.order);
+                    }
+                    if self.draft.id == ord_id || self.selected_id == Some(ord_id) {
+                        if !self.is_editing {
+                            sync_order_from_tracking(&mut self.draft, &tracking.order);
+                        }
+                        self.active_tracking = Some(tracking);
+                    }
+                }
+                OrderEvent::TrackingLoaded(Err(_)) => {
+                    self.tracking_busy = false;
+                }
+                OrderEvent::WorkflowActionDone(Ok((msg, tracking, open_print_sz, latest_seq))) => {
+                    self.tracking_busy = false;
+                    if let Some(seq) = latest_seq {
+                        self.last_delta_seq = self.last_delta_seq.max(seq);
+                        self.delta_initialized = true;
+                    }
+                    let ord_id = tracking.order.id;
+                    let ord_code = tracking.order.order_code.clone();
+                    if let Some(pos) = self.orders.iter().position(|o| o.id == ord_id) {
+                        sync_order_from_tracking(&mut self.orders[pos], &tracking.order);
+                    }
+                    if self.draft.id == ord_id && !self.is_editing {
+                        sync_order_from_tracking(&mut self.draft, &tracking.order);
+                    }
+                    if let Some(sz) = open_print_sz {
+                        let base = cloud.api_base.trim_end_matches('/');
+                        let labels = build_qr_labels_from_tracking(&tracking, base);
+                        if let Err(err) = open_qr_labels_in_browser_with_size(&ord_code, &labels, sz) {
+                            studio.notify(err, true);
+                        }
+                    }
+                    self.active_tracking = Some(tracking);
+                    self.status_is_err = false;
+                    self.status_note = msg.clone();
+                    studio.notify(msg, false);
+                }
+                OrderEvent::WorkflowActionDone(Err(e)) => {
+                    self.tracking_busy = false;
+                    self.status_is_err = true;
+                    self.status_note = e.clone();
+                    studio.notify(e, true);
+                }
+                OrderEvent::DeltaPulled(Ok((latest_seq, evs))) => {
+                    self.delta_in_flight = false;
+                    let should_notify =
+                        apply_delta_cursor(&mut self.last_delta_seq, &mut self.delta_initialized, latest_seq, !evs.is_empty());
+                    if should_notify {
+                        if let Some(last) = evs.last() {
+                            let is_issue = evs.iter().any(|e| e.event_type == "issue.reported");
+                            self.status_is_err = is_issue;
+                            self.status_note = format!("Đồng bộ từ Server: {}", last.summary);
+                            studio.notify(last.summary.clone(), is_issue);
+                        }
+                        if !self.busy {
+                            self.start_fetch_silent(ctx, cloud);
+                        }
+                        if let Some(sel) = self.selected_id.filter(|&i| i > 0)
+                            && evs.iter().any(|e| e.order_id == sel)
+                        {
+                            if evs
+                                .iter()
+                                .any(|e| e.order_id == sel && e.event_type == "order.deleted")
+                            {
+                                self.active_tracking = None;
+                            } else {
+                                self.start_fetch_tracking(ctx, cloud, sel);
+                            }
+                        }
+                    }
+                }
+                OrderEvent::DeltaPulled(Err(_)) => {
+                    self.delta_in_flight = false;
                 }
             }
             ctx.request_repaint();
@@ -720,12 +1418,30 @@ impl CloudOrderState {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let res = fetch_orders_remote(&api_base, &headers);
-            let _ = tx.send(OrderEvent::Listed(res));
+            let _ = tx.send(OrderEvent::Listed { res, silent: false });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn start_fetch_silent(&mut self, ctx: &egui::Context, cloud: &CloudSyncState) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        self.busy = true;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = fetch_orders_remote(&api_base, &headers);
+            let _ = tx.send(OrderEvent::Listed { res, silent: true });
             ctx.request_repaint();
         });
     }
 
     pub fn start_save(&mut self, ctx: &egui::Context, cloud: &CloudSyncState, studio: &mut StudioState) {
+        if !cloud.can_create_orders() {
+            studio.notify("Tài khoản Chỉ Xem: chờ Admin cấp quyền tạo/sửa đơn.", true);
+            return;
+        }
         if self.draft.project_name.trim().is_empty() && !self.draft.customer_name.trim().is_empty() {
             self.draft.project_name = self.draft.customer_name.trim().to_string();
         }
@@ -801,10 +1517,17 @@ impl CloudOrderState {
 
     pub fn open_web_orders_page(&mut self, cloud: &CloudSyncState) {
         let url = format!("{}/", cloud.api_base.trim_end_matches('/'));
+        self.open_url_in_browser(&url);
+        if !self.status_is_err {
+            self.status_note = "Đã mở trang Web Đặt Hàng.".into();
+        }
+    }
+
+    pub fn open_url_in_browser(&mut self, url: &str) {
         #[cfg(windows)]
         {
             let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/C", "start", "", &url]);
+            cmd.args(["/C", "start", "", url]);
             cmd.creation_flags(CREATE_NO_WINDOW);
             if let Err(e) = cmd.spawn() {
                 self.status_is_err = true;
@@ -812,8 +1535,117 @@ impl CloudOrderState {
                 return;
             }
         }
+        #[cfg(not(windows))]
+        {
+            let _ = Command::new("xdg-open").arg(url).spawn();
+        }
         self.status_is_err = false;
-        self.status_note = "Đã mở trang Web Đặt Hàng.".into();
+    }
+
+    pub fn start_fetch_tracking(
+        &mut self,
+        ctx: &egui::Context,
+        cloud: &CloudSyncState,
+        order_id: i64,
+    ) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        if order_id <= 0 {
+            return;
+        }
+        self.tracking_busy = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = fetch_tracking_remote(&api_base, &headers, order_id)
+                .map(|(tr, seq)| (order_id, tr, seq));
+            let _ = tx.send(OrderEvent::TrackingLoaded(res));
+            ctx_c.request_repaint();
+        });
+    }
+
+    pub fn start_sale_confirm(
+        &mut self,
+        ctx: &egui::Context,
+        cloud: &CloudSyncState,
+        order_id: i64,
+        delivery_date: String,
+    ) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        self.tracking_busy = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = sale_confirm_remote(&api_base, &headers, order_id, &delivery_date)
+                .map(|(tr, seq)| ("✓ Sale đã xác nhận đơn hàng trên App PC!".into(), tr, None, seq));
+            let _ = tx.send(OrderEvent::WorkflowActionDone(res));
+            ctx_c.request_repaint();
+        });
+    }
+
+    pub fn start_tech_confirm(
+        &mut self,
+        ctx: &egui::Context,
+        cloud: &CloudSyncState,
+        order_id: i64,
+    ) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        self.tracking_busy = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = generate_units_remote(&api_base, &headers, order_id)
+                .map(|(tr, seq)| ("✓ Kỹ thuật đã xác nhận triển khai SX trên App PC!".into(), tr, None, seq));
+            let _ = tx.send(OrderEvent::WorkflowActionDone(res));
+            ctx_c.request_repaint();
+        });
+    }
+
+    pub fn start_generate_and_print_qr(
+        &mut self,
+        ctx: &egui::Context,
+        cloud: &CloudSyncState,
+        order_id: i64,
+        sz: QrLabelSize,
+    ) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        self.tracking_busy = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = generate_units_remote(&api_base, &headers, order_id)
+                .map(|(tr, seq)| (format!("✓ Đã đồng bộ & mở in {} tem QR chuẩn!", tr.units.len()), tr, Some(sz), seq));
+            let _ = tx.send(OrderEvent::WorkflowActionDone(res));
+            ctx_c.request_repaint();
+        });
+    }
+
+    pub fn start_resolve_issue(
+        &mut self,
+        ctx: &egui::Context,
+        cloud: &CloudSyncState,
+        issue_id: i64,
+        action: String,
+    ) {
+        let Some((api_base, headers)) = auth_headers_from_cloud(cloud) else {
+            return;
+        };
+        self.tracking_busy = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = resolve_issue_remote(&api_base, &headers, issue_id, &action)
+                .map(|(tr, seq)| ("✓ Đã xử lý & mở khóa cánh cửa!".into(), tr, None, seq));
+            let _ = tx.send(OrderEvent::WorkflowActionDone(res));
+            ctx_c.request_repaint();
+        });
     }
 }
 
@@ -927,7 +1759,7 @@ pub fn find_template_index_for_door_code(
     None
 }
 
-fn resolve_item_production_dims(order: &CloudOrder, item: &CloudOrderItem) -> Option<(f64, f64)> {
+pub(crate) fn resolve_item_production_dims(order: &CloudOrder, item: &CloudOrderItem) -> Option<(f64, f64)> {
     let mut comp = item.clone();
     compute_item_specs(order, &mut comp);
     if comp.leaf_w > 0.0 && comp.leaf_h > 0.0 {
@@ -939,7 +1771,7 @@ fn resolve_item_production_dims(order: &CloudOrder, item: &CloudOrderItem) -> Op
     }
 }
 
-fn resolve_item_nesting_material(order: &CloudOrder, item: &CloudOrderItem) -> String {
+pub(crate) fn resolve_item_nesting_material(order: &CloudOrder, item: &CloudOrderItem) -> String {
     let mut comp = item.clone();
     compute_item_specs(order, &mut comp);
     let color = item.color_code.trim();
@@ -955,7 +1787,34 @@ fn resolve_item_nesting_material(order: &CloudOrder, item: &CloudOrderItem) -> S
     }
 }
 
-fn load_order_item_to_production(
+fn sanitize_non_neg(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// Đồng bộ kích thước cánh SX, độ sâu khung bao và 5 thông số trừ từ Đơn hàng vào `DoorParams`.
+/// Bảo toàn tuyệt đối Value = 0: bất kỳ thông số nào bằng `0.0` giữ nguyên `0.0` (không fallback).
+pub(crate) fn apply_order_specs_to_params(
+    params: &mut mn_door_model::DoorParams,
+    order: &CloudOrder,
+    item: &CloudOrderItem,
+) -> bool {
+    if let Some((w, h)) = resolve_item_production_dims(order, item) {
+        params.width = w;
+        params.height = h;
+    }
+    if let Some(kb) = frame_depth_from_wall(item.wall_thick) {
+        params.frame_depth = kb;
+    }
+    params.frame_width = sanitize_non_neg(order.frame_thick);
+    params.tech_gap = sanitize_non_neg(order.tech_gap);
+    params.floor_gap = sanitize_non_neg(order.floor_gap);
+    params.hinge_gap = sanitize_non_neg(order.hinge_gap);
+    params.lock_gap = sanitize_non_neg(order.lock_gap);
+    params.gap = round1((params.hinge_gap + params.lock_gap) * 0.5);
+    true
+}
+
+pub(crate) fn load_order_item_to_production(
     studio: &mut StudioState,
     order: &CloudOrder,
     item: &CloudOrderItem,
@@ -966,17 +1825,7 @@ fn load_order_item_to_production(
     } else if !code.is_empty() {
         studio.working.name = code.to_string();
     }
-    let mut changed = false;
-    if let Some((w, h)) = resolve_item_production_dims(order, item) {
-        studio.working.params.width = w;
-        studio.working.params.height = h;
-        changed = true;
-    }
-    if let Some(kb) = frame_depth_from_wall(item.wall_thick) {
-        studio.working.params.frame_depth = kb;
-        changed = true;
-    }
-    if changed {
+    if apply_order_specs_to_params(&mut studio.working.params, order, item) {
         studio.apply_formulas();
         studio.ensure_base_guides();
         studio.fit_requested = true;
@@ -993,32 +1842,209 @@ fn load_order_item_to_production(
     );
 }
 
-fn push_order_to_nesting(
-    studio: &mut StudioState,
-    nesting: &mut NestingGcodeState,
+fn url_encode_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for b in s.as_bytes() {
+        let ch = *b as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn build_deterministic_wing_qr_url(
+    api_base: &str,
+    order_code: &str,
+    item_stt: usize,
+    seq: usize,
+    qty: usize,
+    door_code: &str,
+) -> String {
+    let wing = format!("D{:02}-{seq:02}/{qty:02}", item_stt.max(1));
+    let clean_ord = order_code.trim();
+    let clean_door: String = door_code.trim().chars().take(24).collect();
+    let base = api_base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        format!("{clean_ord}|{wing}|{clean_door}")
+    } else {
+        format!(
+            "{base}/m?ord={}&wing={}&door={}",
+            url_encode_param(clean_ord),
+            url_encode_param(&wing),
+            url_encode_param(&clean_door)
+        )
+    }
+}
+
+pub(crate) fn build_item_wing_labels(
     order: &CloudOrder,
-) {
-    let mut pushed_lines = 0usize;
-    let mut pushed_qty = 0usize;
+    badge_code: &str,
+    item: &CloudOrderItem,
+    leaf_w: f64,
+    leaf_h: f64,
+    api_base: &str,
+) -> Vec<UnitQrLabel> {
+    let qty_usize = (item.qty.round().max(1.0)) as usize;
+    let code = item.door_code.trim();
+    (1..=qty_usize)
+        .map(|seq| UnitQrLabel {
+            unit_code: format!("{badge_code}-D{:02}-{seq:02}/{qty_usize:02}", item.stt),
+            qr_url: build_deterministic_wing_qr_url(
+                api_base,
+                badge_code,
+                item.stt,
+                seq,
+                qty_usize,
+                code,
+            ),
+            order_code: badge_code.to_string(),
+            customer_name: order.customer_name.trim().to_string(),
+            door_code: code.to_string(),
+            dims_text: format!("{}×{}mm", leaf_w.round() as i64, leaf_h.round() as i64),
+            color_code: item.color_code.trim().to_string(),
+            open_dir: item.open_dir.trim().to_string(),
+            lock_type: item.lock_type.trim().to_string(),
+            sheet_no: 0,
+        })
+        .collect()
+}
+
+fn build_qr_labels_from_order(
+    order: &CloudOrder,
+    studio: &StudioState,
+    api_base: &str,
+) -> Vec<UnitQrLabel> {
+    let badge_code = if order.order_code.trim().is_empty() {
+        "Đơn mới"
+    } else {
+        order.order_code.trim()
+    };
+    let mut out = Vec::new();
     for item in &order.items {
         let code = item.door_code.trim();
         if code.is_empty() || item.qty <= 0.0 {
             continue;
         }
-        let mut tpl = find_template_index_for_door_code(&studio.templates, code)
-            .and_then(|idx| studio.templates.get(idx).cloned())
-            .unwrap_or_else(|| studio.working.clone());
-        tpl.name = code.to_string();
-        if let Some((w, h)) = resolve_item_production_dims(order, item) {
-            tpl.params.width = w;
-            tpl.params.height = h;
+        let tpl = find_template_index_for_door_code(&studio.templates, code)
+            .and_then(|idx| studio.templates.get(idx))
+            .unwrap_or(&studio.working);
+        let (w, h) = resolve_item_production_dims(order, item)
+            .unwrap_or((tpl.params.width, tpl.params.height));
+        out.extend(build_item_wing_labels(order, badge_code, item, w, h, api_base));
+    }
+    out
+}
+
+pub(crate) fn build_qr_labels_from_tracking(tracking: &RemoteOrderTracking, api_base: &str) -> Vec<UnitQrLabel> {
+    tracking
+        .units
+        .iter()
+        .map(|u| UnitQrLabel {
+            unit_code: u.unit_code.clone(),
+            qr_url: build_deterministic_wing_qr_url(
+                api_base,
+                &tracking.order.order_code,
+                u.item_stt,
+                u.unit_index.max(1),
+                u.unit_total.max(1),
+                &u.door_code,
+            ),
+            order_code: tracking.order.order_code.clone(),
+            customer_name: tracking.order.customer_name.clone(),
+            door_code: u.door_code.clone(),
+            dims_text: format!("{}×{}mm", u.leaf_w.round() as i64, u.leaf_h.round() as i64),
+            color_code: u.color_code.clone(),
+            open_dir: u.open_dir.clone(),
+            lock_type: u.lock_type.clone(),
+            sheet_no: u.nesting_sheet_no,
+        })
+        .collect()
+}
+
+fn push_order_to_nesting(
+    studio: &mut StudioState,
+    nesting: &mut NestingGcodeState,
+    order: &CloudOrder,
+    tracking: Option<&RemoteOrderTracking>,
+    api_base: &str,
+) {
+    let mut pushed_lines = 0usize;
+    let mut pushed_qty = 0usize;
+    let badge_code = if order.order_code.trim().is_empty() {
+        "Đơn mới"
+    } else {
+        order.order_code.trim()
+    };
+    let tracked_labels = tracking.map(|tr| build_qr_labels_from_tracking(tr, api_base));
+    let prod_store = crate::production_order_gate::ProductionChecklistStore::load();
+    let ord_k = crate::production_order_gate::order_key(order);
+
+    for (item_idx, item) in order.items.iter().enumerate() {
+        let code = item.door_code.trim();
+        if code.is_empty() || item.qty <= 0.0 {
+            continue;
         }
-        if let Some(kb) = frame_depth_from_wall(item.wall_thick) {
-            tpl.params.frame_depth = kb;
-        }
+        let mut tpl = if let Some(saved) = prod_store.saved_template(&ord_k, item, item_idx) {
+            let mut t = saved.clone();
+            if t.name.trim().is_empty() {
+                t.name = code.to_string();
+            }
+            t
+        } else {
+            let mut t = find_template_index_for_door_code(&studio.templates, code)
+                .and_then(|idx| studio.templates.get(idx).cloned())
+                .unwrap_or_else(|| studio.working.clone());
+            t.name = code.to_string();
+            t
+        };
+        apply_order_specs_to_params(&mut tpl.params, order, item);
+        mn_door_model::apply_formulas_to_template(&mut tpl);
         let qty_usize = (item.qty.round().max(1.0)) as usize;
         let material = resolve_item_nesting_material(order, item);
-        nesting.add_template_to_queue(studio, &tpl, &material, qty_usize);
+
+        let unit_labels: Vec<UnitQrLabel> = if let (Some(tr), Some(lbls)) = (tracking, tracked_labels.as_ref()) {
+            let matching: Vec<UnitQrLabel> = tr
+                .units
+                .iter()
+                .zip(lbls.iter())
+                .filter(|(u, _)| u.item_stt == item.stt)
+                .map(|(_, l)| l.clone())
+                .collect();
+            if !matching.is_empty() {
+                matching
+            } else {
+                build_item_wing_labels(
+                    order,
+                    badge_code,
+                    item,
+                    tpl.params.width,
+                    tpl.params.height,
+                    api_base,
+                )
+            }
+        } else {
+            build_item_wing_labels(
+                order,
+                badge_code,
+                item,
+                tpl.params.width,
+                tpl.params.height,
+                api_base,
+            )
+        };
+
+        nesting.add_template_to_queue_with_qr(
+            studio,
+            &tpl,
+            &material,
+            qty_usize,
+            (order.id > 0).then_some(order.id),
+            badge_code.to_string(),
+            unit_labels,
+        );
         pushed_lines += 1;
         pushed_qty += qty_usize;
     }
@@ -1028,11 +2054,6 @@ fn push_order_to_nesting(
         return;
     }
 
-    let badge_code = if order.order_code.trim().is_empty() {
-        "Đơn mới"
-    } else {
-        order.order_code.trim()
-    };
     nesting.active_order_summary = Some(format!(
         "Đơn: {} · {} ({} cánh)",
         badge_code,
@@ -1147,7 +2168,37 @@ fn http_json_headers(
     Ok((status, body_part.to_string()))
 }
 
-fn fetch_orders_remote(api_base: &str, headers: &[(String, String)]) -> Result<Vec<CloudOrder>, String> {
+fn sync_order_from_tracking(order: &mut CloudOrder, tr: &RemoteTrackingOrder) {
+    order.status = tr.status.clone();
+    order.delivery_date = tr.delivery_date.clone();
+    order.workflow_stage = tr.workflow_stage.clone();
+    order.sale_confirmed_by = tr.sale_confirmed_by.clone();
+    order.sale_confirmed_at = tr.sale_confirmed_at.clone();
+    order.tech_prepared_by = tr.tech_prepared_by.clone();
+    order.tech_prepared_at = tr.tech_prepared_at.clone();
+    order.total_units = tr.total_units;
+    order.completed_units = tr.completed_units;
+    order.warehouse_in_units = tr.warehouse_in_units;
+    order.warehouse_out_units = tr.warehouse_out_units;
+    order.open_issue_count = tr.open_issue_count;
+}
+
+fn apply_delta_cursor(
+    last_seq: &mut i64,
+    initialized: &mut bool,
+    resp_seq: i64,
+    has_events: bool,
+) -> bool {
+    let was_initialized = *initialized;
+    *initialized = true;
+    *last_seq = (*last_seq).max(resp_seq);
+    was_initialized && has_events
+}
+
+fn fetch_orders_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+) -> Result<(Vec<CloudOrder>, Option<i64>), String> {
     let url = format!("{api_base}/api/v1/orders");
     let (status, body) = http_json_headers("GET", &url, headers, None)?;
     let parsed: OrdersListResp =
@@ -1157,7 +2208,7 @@ fn fetch_orders_remote(api_base: &str, headers: &[(String, String)]) -> Result<V
             .error
             .unwrap_or_else(|| format!("Tải đơn hàng thất bại (HTTP {status})")));
     }
-    Ok(parsed.orders.unwrap_or_default())
+    Ok((parsed.orders.unwrap_or_default(), parsed.latest_seq))
 }
 
 fn save_order_remote(
@@ -1244,6 +2295,94 @@ fn delete_order_remote(
     Ok(id)
 }
 
+fn parse_tracking_resp(
+    status: u16,
+    resp: &str,
+    err_ctx: &str,
+) -> Result<(RemoteOrderTracking, Option<i64>), String> {
+    let parsed: TrackingResp =
+        serde_json::from_str(resp).map_err(|e| format!("Lỗi JSON {err_ctx}: {e}"))?;
+    if status >= 400 || parsed.ok != Some(true) {
+        return Err(parsed
+            .error
+            .unwrap_or_else(|| format!("{err_ctx} thất bại (HTTP {status})")));
+    }
+    let tracking = parsed
+        .tracking
+        .ok_or_else(|| format!("Server không trả về dữ liệu {err_ctx}"))?;
+    Ok((tracking, parsed.latest_seq))
+}
+
+fn fetch_tracking_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+    order_id: i64,
+) -> Result<(RemoteOrderTracking, Option<i64>), String> {
+    let url = format!("{api_base}/api/v1/workflow/orders/{order_id}/tracking");
+    let (status, resp) = http_json_headers("GET", &url, headers, None)?;
+    parse_tracking_resp(status, &resp, "tải tiến độ đơn")
+}
+
+fn sale_confirm_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+    order_id: i64,
+    delivery_date: &str,
+) -> Result<(RemoteOrderTracking, Option<i64>), String> {
+    let url = format!("{api_base}/api/v1/workflow/orders/{order_id}/sale-confirm");
+    let body = serde_json::json!({ "delivery_date": delivery_date }).to_string();
+    let (status, resp) = http_json_headers("POST", &url, headers, Some(&body))?;
+    parse_tracking_resp(status, &resp, "Sale xác nhận đơn")
+}
+
+fn generate_units_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+    order_id: i64,
+) -> Result<(RemoteOrderTracking, Option<i64>), String> {
+    let url = format!("{api_base}/api/v1/workflow/orders/{order_id}/generate-units");
+    let (status, resp) = http_json_headers("POST", &url, headers, Some("{}"))?;
+    parse_tracking_resp(status, &resp, "sinh mã QR cánh")
+}
+
+fn resolve_issue_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+    issue_id: i64,
+    action: &str,
+) -> Result<(RemoteOrderTracking, Option<i64>), String> {
+    let url = format!("{api_base}/api/v1/workflow/issues/{issue_id}/resolve");
+    let body = serde_json::json!({ "action": action, "target_stage": "panel_cut" }).to_string();
+    let (status, resp) = http_json_headers("POST", &url, headers, Some(&body))?;
+    parse_tracking_resp(status, &resp, "xử lý lỗi cánh")
+}
+
+fn fetch_delta_remote(
+    api_base: &str,
+    headers: &[(String, String)],
+    since: i64,
+    bootstrap: bool,
+) -> Result<(i64, Vec<RemoteDeltaEvent>), String> {
+    let url = if bootstrap {
+        format!("{api_base}/api/v1/workflow/delta?bootstrap=1")
+    } else {
+        format!("{api_base}/api/v1/workflow/delta?since={since}")
+    };
+    let (status, resp) = http_json_headers("GET", &url, headers, None)?;
+    if status >= 400 {
+        return Err(format!("Delta HTTP {status}"));
+    }
+    let parsed: DeltaResp =
+        serde_json::from_str(&resp).map_err(|e| format!("Lỗi JSON delta: {e}"))?;
+    if parsed.ok != Some(true) {
+        return Err("Delta not ok".into());
+    }
+    Ok((
+        parsed.latest_seq.unwrap_or(since),
+        parsed.events.unwrap_or_default(),
+    ))
+}
+
 pub fn format_vnd(amount: f64) -> String {
     let rounded = amount.round().max(0.0) as u64;
     let s = rounded.to_string();
@@ -1258,7 +2397,7 @@ pub fn format_vnd(amount: f64) -> String {
     format!("{formatted} đ")
 }
 
-fn status_label_color(st: &str) -> (&'static str, Color32, Color32) {
+pub(crate) fn status_label_color(st: &str) -> (&'static str, Color32, Color32) {
     match st {
         "in_production" => (
             "Đang SX",
@@ -1360,7 +2499,7 @@ fn format_dir_display(s: &str) -> String {
     }
 }
 
-fn fmt_comma(v: f64) -> String {
+pub(crate) fn fmt_comma(v: f64) -> String {
     if !v.is_finite() || v == 0.0 {
         return String::new();
     }
@@ -1410,12 +2549,146 @@ fn parse_opt_num(s: &str) -> Option<f64> {
     }
 }
 
+const FORM_GAP: f32 = 8.0;
+const FORM_LBL_H: f32 = 16.0;
+const FORM_LBL_GAP: f32 = 3.0;
+const FORM_CTRL_H: f32 = 30.0;
+const FORM_ROW_H: f32 = FORM_LBL_H + FORM_LBL_GAP + FORM_CTRL_H;
+const FORM_HEAD_LINE: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEC);
+
+fn compute_grid_col_widths(total_w: f32, gap: f32, weights: &[f32]) -> Vec<f32> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let total_gap = gap * (weights.len().saturating_sub(1) as f32);
+    let usable = (total_w - total_gap).max(40.0 * weights.len() as f32);
+    let sum: f32 = weights.iter().copied().sum::<f32>().max(1e-6);
+    weights.iter().map(|w| usable * (w / sum)).collect()
+}
+
+fn compute_grid_col_spans(x0: f32, total_w: f32, gap: f32, weights: &[f32]) -> Vec<(f32, f32)> {
+    let widths = compute_grid_col_widths(total_w, gap, weights);
+    let mut spans = Vec::with_capacity(widths.len());
+    let mut x = x0;
+    for w in widths {
+        spans.push((x, w));
+        x += w + gap;
+    }
+    spans
+}
+
+struct FormGridRow {
+    row_rect: egui::Rect,
+    cols: Vec<(f32, f32)>,
+}
+
+impl FormGridRow {
+    fn allocate(ui: &mut egui::Ui, total_w: f32, gap: f32, weights: &[f32]) -> Self {
+        let (row_rect, _) =
+            ui.allocate_exact_size(egui::vec2(total_w, FORM_ROW_H), egui::Sense::hover());
+        let cols = compute_grid_col_spans(row_rect.left(), total_w, gap, weights);
+        Self { row_rect, cols }
+    }
+
+    fn cell(
+        &self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        label: &str,
+        label_color: Color32,
+        add_ctrl: impl FnOnce(&mut egui::Ui, f32),
+    ) {
+        let Some(&(x, col_w)) = self.cols.get(idx) else {
+            return;
+        };
+        let lbl_rect =
+            egui::Rect::from_min_size(egui::pos2(x, self.row_rect.top()), egui::vec2(col_w, FORM_LBL_H));
+        let mut lbl_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(lbl_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        lbl_ui.set_clip_rect(lbl_rect.intersect(ui.clip_rect()));
+        lbl_ui.add(egui::Label::new(bold_text(label, 11.0).color(label_color)).truncate());
+
+        let ctrl_rect = egui::Rect::from_min_size(
+            egui::pos2(x, self.row_rect.top() + FORM_LBL_H + FORM_LBL_GAP),
+            egui::vec2(col_w, FORM_CTRL_H),
+        );
+        let mut ctrl_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ctrl_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        ctrl_ui.set_width(col_w);
+        ctrl_ui.set_max_width(col_w);
+        ctrl_ui.spacing_mut().interact_size.y = FORM_CTRL_H;
+        ctrl_ui.spacing_mut().item_spacing.x = 4.0;
+        add_ctrl(&mut ctrl_ui, col_w);
+    }
+}
+
+fn draw_card_divider(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, FORM_HEAD_LINE);
+}
+
+fn draw_form_text_edit(
+    ui: &mut egui::Ui,
+    width: f32,
+    value: &mut String,
+    hint: &str,
+    text_color: Option<Color32>,
+    bold: bool,
+) {
+    let mut edit = egui::TextEdit::singleline(value)
+        .hint_text(hint)
+        .desired_width(f32::INFINITY)
+        .min_size(egui::vec2(width, FORM_CTRL_H))
+        .align(egui::Align2::LEFT_CENTER)
+        .margin(Margin::symmetric(8, 6));
+    edit = if bold {
+        edit.font(bold_font(12.0))
+    } else {
+        edit.font(egui::FontId::proportional(12.0))
+    };
+    if let Some(c) = text_color {
+        edit = edit.text_color(c);
+    }
+    ui.add_sized([width, FORM_CTRL_H], edit);
+}
+
+fn draw_form_drag_value(
+    ui: &mut egui::Ui,
+    width: f32,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    comma_fmt: bool,
+    text_color: Option<Color32>,
+) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size = egui::vec2(width, FORM_CTRL_H);
+        if let Some(c) = text_color {
+            ui.visuals_mut().override_text_color = Some(c);
+        }
+        let mut dv = egui::DragValue::new(value).range(range).speed(speed);
+        if comma_fmt {
+            dv = dv
+                .custom_formatter(|v, _| if v == 0.0 { "0".into() } else { fmt_comma(v) })
+                .custom_parser(parse_comma_num);
+        }
+        ui.add_sized([width, FORM_CTRL_H], dv);
+    });
+}
+
 pub fn draw_orders_tab(
     ui: &mut egui::Ui,
     studio: &mut StudioState,
     nesting: &mut NestingGcodeState,
     cloud: &CloudSyncState,
     state: &mut CloudOrderState,
+    ui_layout: &mut UiLayoutManager,
 ) {
     let ctx = ui.ctx().clone();
 
@@ -1447,6 +2720,10 @@ pub fn draw_orders_tab(
                         save_orders_pane_layout(&layout);
                         state.last_saved_pane_width = layout.left_pane_width;
                         state.last_saved_pane_collapsed = layout.left_pane_collapsed;
+                        ui_layout.set_orders_left(
+                            layout.left_pane_width,
+                            layout.left_pane_collapsed,
+                        );
                     }
                     ui.add_space(6.0);
                     egui::Frame::new()
@@ -1475,263 +2752,316 @@ pub fn draw_orders_tab(
             .min_size(MIN_LEFT_PANE_W)
             .max_size(MAX_LEFT_PANE_W)
             .show(ui, |ui| {
-                let pane_w = ui.available_width().max(MIN_LEFT_PANE_W - 8.0);
-                ui.set_max_width(pane_w);
-                let inner_w = (pane_w - 16.0).max(140.0);
+                with_locked_panel_rect(ui, |ui| {
+                    let pane_w = ui.available_width().max(120.0);
+                    let hdr_w = (pane_w - 16.0).max(80.0);
 
-                egui::Frame::new()
-                    .fill(COLOR_PANEL_SUB)
-                    .inner_margin(Margin::symmetric(8, 7))
-                    .show(ui, |ui| {
-                        ui.set_max_width(inner_w);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(mn_secondary_button("◀", 10.5))
-                                        .on_hover_text("Thu gọn danh sách đơn hàng")
-                                        .clicked()
-                                    {
-                                        state.left_pane_collapsed = true;
-                                        let layout = OrdersPaneLayout {
-                                            left_pane_width: state.left_pane_width,
-                                            left_pane_collapsed: true,
-                                        }
-                                        .clamped();
-                                        save_orders_pane_layout(&layout);
-                                        state.last_saved_pane_width = layout.left_pane_width;
-                                        state.last_saved_pane_collapsed =
-                                            layout.left_pane_collapsed;
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    brand_text(
-                                                        format!(
-                                                            "ĐƠN HÀNG ({})",
-                                                            state.orders.len()
-                                                        ),
-                                                        11.5,
-                                                    )
-                                                    .color(COLOR_BRAND_RED),
-                                                )
-                                                .truncate(),
+                    egui::Frame::new()
+                        .fill(COLOR_PANEL_SUB)
+                        .inner_margin(Margin::symmetric(8, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(hdr_w);
+                            ui.set_max_width(hdr_w);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(mn_secondary_button("◀", 10.5))
+                                            .on_hover_text("Thu gọn danh sách đơn hàng")
+                                            .clicked()
+                                        {
+                                            state.left_pane_collapsed = true;
+                                            let layout = OrdersPaneLayout {
+                                                left_pane_width: state.left_pane_width,
+                                                left_pane_collapsed: true,
+                                            }
+                                            .clamped();
+                                            save_orders_pane_layout(&layout);
+                                            state.last_saved_pane_width = layout.left_pane_width;
+                                            state.last_saved_pane_collapsed =
+                                                layout.left_pane_collapsed;
+                                            ui_layout.set_orders_left(
+                                                layout.left_pane_width,
+                                                layout.left_pane_collapsed,
                                             );
-                                        },
-                                    );
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.add(mn_primary_button("+ Đơn mới", 10.0)).clicked() {
-                                state.selected_id = None;
-                                state.draft = CloudOrder::new_draft();
-                                state.is_editing = true;
-                                state.show_advanced_fixed = false;
-                                state.reset_row_editor();
-                            }
-                            if ui
-                                .add_enabled(!state.busy, mn_secondary_button("↻ Tải", 10.0))
-                                .clicked()
-                            {
-                                state.start_fetch(&ctx, cloud);
-                            }
-                        });
-                    });
-
-                ui.painter().hline(
-                    ui.available_rect_before_wrap().x_range(),
-                    ui.cursor().top(),
-                    Stroke::new(1.0, COLOR_LINE),
-                );
-
-                egui::ScrollArea::vertical()
-                    .id_salt("cloud_orders_list_scroll")
-                    .max_width(pane_w)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_max_width(inner_w);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.search_query)
-                                        .hint_text("Tìm mã đơn, KH, SĐT...")
-                                        .desired_width(inner_w),
-                                );
-                                ui.add_space(5.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    for (code, lbl) in [
-                                        ("ALL", "Tất cả"),
-                                        ("new", "Mới"),
-                                        ("in_production", "Đang SX"),
-                                        ("completed", "Xong"),
-                                        ("cancelled", "Hủy"),
-                                    ] {
-                                        let btn = if state.status_filter == code {
-                                            mn_primary_button(lbl, 9.5)
-                                        } else {
-                                            mn_secondary_button(lbl, 9.5)
-                                        };
-                                        if ui.add(btn).clicked() {
-                                            state.status_filter = code.into();
                                         }
-                                    }
-                                });
-                                ui.add_space(6.0);
-
-                                let q = state.search_query.trim().to_lowercase();
-                                let st_f = state.status_filter.clone();
-                                let filtered: Vec<CloudOrder> = state
-                                    .orders
-                                    .iter()
-                                    .filter(|o| {
-                                        if st_f != "ALL" && o.status != st_f {
-                                            return false;
-                                        }
-                                        if q.is_empty() {
-                                            return true;
-                                        }
-                                        o.order_code.to_lowercase().contains(&q)
-                                            || o.project_name.to_lowercase().contains(&q)
-                                            || o.customer_name.to_lowercase().contains(&q)
-                                            || o.customer_phone.to_lowercase().contains(&q)
-                                    })
-                                    .cloned()
-                                    .collect();
-
-                                if filtered.is_empty() {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                "Chưa có đơn hàng nào. Hãy lên đơn trên Web hoặc bấm '+ Đơn mới'.",
-                                            )
-                                            .size(11.0)
-                                            .color(COLOR_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-
-                                let card_inner_w = (inner_w - 16.0).max(120.0);
-                                for ord in filtered {
-                                    let is_sel = state.selected_id == Some(ord.id);
-                                    let (st_lbl, st_bg, st_fg) = status_label_color(&ord.status);
-                                    let src_tag = if ord.created_by_account == "web-guest" {
-                                        "Web Khách".to_string()
-                                    } else if ord.created_by_account.trim().is_empty() {
-                                        "Studio".to_string()
-                                    } else {
-                                        ord.created_by_account.clone()
-                                    };
-                                    let resp = egui::Frame::new()
-                                        .fill(if is_sel {
-                                            COLOR_BRAND_ROSE_SOFT
-                                        } else {
-                                            COLOR_PANEL
-                                        })
-                                        .stroke(Stroke::new(
-                                            if is_sel { 1.5 } else { 1.0 },
-                                            if is_sel { COLOR_BRAND_RED } else { COLOR_LINE },
-                                        ))
-                                        .corner_radius(6)
-                                        .inner_margin(Margin::symmetric(7, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_width(card_inner_w);
-                                            ui.set_max_width(card_inner_w);
-                                            ui.horizontal(|ui| {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        egui::Frame::new()
-                                                            .fill(st_bg)
-                                                            .corner_radius(CornerRadius::same(4))
-                                                            .inner_margin(Margin::symmetric(5, 2))
-                                                            .show(ui, |ui| {
-                                                                ui.label(
-                                                                    bold_text(st_lbl, 9.0)
-                                                                        .color(st_fg),
-                                                                );
-                                                            });
-                                                        ui.with_layout(
-                                                            egui::Layout::left_to_right(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        bold_text(
-                                                                            &ord.order_code,
-                                                                            11.0,
-                                                                        )
-                                                                        .color(COLOR_BRAND_RED),
-                                                                    )
-                                                                    .truncate(),
-                                                                );
-                                                            },
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            if !ord.project_name.trim().is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
                                                 ui.add(
                                                     egui::Label::new(
-                                                        bold_text(&ord.project_name, 10.5)
-                                                            .color(COLOR_INK),
+                                                        brand_text(
+                                                            format!(
+                                                                "ĐƠN HÀNG ({})",
+                                                                state.orders.len()
+                                                            ),
+                                                            11.5,
+                                                        )
+                                                        .color(COLOR_BRAND_RED),
                                                     )
                                                     .truncate(),
                                                 );
-                                            }
-                                            let sum_bo: f64 =
-                                                ord.items.iter().map(|i| i.qty.max(0.0)).sum();
-                                            let amt_part = if ord.total_amount > 0.0 {
-                                                format!(" · {}", format_vnd(ord.total_amount))
-                                            } else {
-                                                String::new()
-                                            };
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!(
-                                                        "{} {} · {} · {} bộ ({} dòng){}",
-                                                        ord.customer_name,
-                                                        if ord.customer_phone.is_empty() {
-                                                            "".into()
-                                                        } else {
-                                                            format!("({})", ord.customer_phone)
-                                                        },
-                                                        src_tag,
-                                                        sum_bo.round() as i64,
-                                                        ord.items.len(),
-                                                        amt_part
-                                                    ))
-                                                    .size(10.0)
-                                                    .color(COLOR_MUTED),
-                                                )
-                                                .wrap(),
-                                            );
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click());
-                                    if resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if resp.clicked() {
-                                        state.selected_id = Some(ord.id);
-                                        state.draft = ord;
-                                        state.is_editing = false;
-                                        state.show_advanced_fixed = false;
-                                        state.reset_row_editor();
-                                    }
-                                    ui.add_space(5.0);
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if cloud.can_create_orders()
+                                    && ui.add(mn_primary_button("+ Đơn mới", 10.0)).clicked()
+                                {
+                                    state.selected_id = None;
+                                    state.draft = CloudOrder::new_draft();
+                                    state.is_editing = true;
+                                    state.show_advanced_fixed = false;
+                                    state.door_picker_open = false;
+                                    state.reset_row_editor_from_preset();
+                                }
+                                if ui
+                                    .add_enabled(!state.busy, mn_secondary_button("↻ Tải", 10.0))
+                                    .clicked()
+                                {
+                                    state.start_fetch(&ctx, cloud);
                                 }
                             });
-                    });
+                        });
+
+                    ui.painter().hline(
+                        ui.available_rect_before_wrap().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0, COLOR_LINE),
+                    );
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("cloud_orders_list_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    let content_w = (ui.available_width() - 4.0).max(80.0);
+                                    ui.set_max_width(content_w);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut state.search_query)
+                                            .hint_text("Tìm mã đơn, KH, SĐT...")
+                                            .desired_width((content_w - 12.0).max(60.0)),
+                                    );
+                                    ui.add_space(5.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (code, lbl) in [
+                                            ("ALL", "Tất cả"),
+                                            ("new", "Mới"),
+                                            ("in_production", "Đang SX"),
+                                            ("completed", "Xong"),
+                                            ("cancelled", "Hủy"),
+                                        ] {
+                                            let btn = if state.status_filter == code {
+                                                mn_primary_button(lbl, 9.5)
+                                            } else {
+                                                mn_secondary_button(lbl, 9.5)
+                                            };
+                                            if ui.add(btn).clicked() {
+                                                state.status_filter = code.into();
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+
+                                    let q = state.search_query.trim().to_lowercase();
+                                    let st_f = state.status_filter.clone();
+                                    let filtered: Vec<CloudOrder> = state
+                                        .orders
+                                        .iter()
+                                        .filter(|o| {
+                                            if st_f != "ALL" && o.status != st_f {
+                                                return false;
+                                            }
+                                            if q.is_empty() {
+                                                return true;
+                                            }
+                                            o.order_code.to_lowercase().contains(&q)
+                                                || o.project_name.to_lowercase().contains(&q)
+                                                || o.customer_name.to_lowercase().contains(&q)
+                                                || o.customer_phone.to_lowercase().contains(&q)
+                                        })
+                                        .cloned()
+                                        .collect();
+
+                                    if filtered.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    "Chưa có đơn hàng nào. Hãy lên đơn trên Web hoặc bấm '+ Đơn mới'.",
+                                                )
+                                                .size(11.0)
+                                                .color(COLOR_MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+
+                                    let card_inner_w = (content_w - 18.0).max(60.0);
+                                    for ord in filtered {
+                                        let is_sel = state.selected_id == Some(ord.id);
+                                        let (st_lbl, st_bg, st_fg) =
+                                            status_label_color(&ord.status);
+                                        let src_tag = if ord.created_by_account == "web-guest" {
+                                            "Web Khách".to_string()
+                                        } else if ord.created_by_account.trim().is_empty() {
+                                            "Studio".to_string()
+                                        } else {
+                                            ord.created_by_account.clone()
+                                        };
+                                        let resp = egui::Frame::new()
+                                            .fill(if is_sel {
+                                                COLOR_BRAND_ROSE_SOFT
+                                            } else {
+                                                COLOR_PANEL
+                                            })
+                                            .stroke(Stroke::new(
+                                                if is_sel { 1.5 } else { 1.0 },
+                                                if is_sel { COLOR_BRAND_RED } else { COLOR_LINE },
+                                            ))
+                                            .corner_radius(6)
+                                            .inner_margin(Margin::symmetric(7, 6))
+                                            .show(ui, |ui| {
+                                                ui.set_width(card_inner_w);
+                                                ui.set_max_width(card_inner_w);
+                                                ui.horizontal(|ui| {
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            egui::Frame::new()
+                                                                .fill(st_bg)
+                                                                .corner_radius(CornerRadius::same(
+                                                                    4,
+                                                                ))
+                                                                .inner_margin(Margin::symmetric(
+                                                                    5, 2,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.label(
+                                                                        bold_text(st_lbl, 9.0)
+                                                                            .color(st_fg),
+                                                                    );
+                                                                });
+                                                            ui.with_layout(
+                                                                egui::Layout::left_to_right(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            bold_text(
+                                                                                &ord.order_code,
+                                                                                11.0,
+                                                                            )
+                                                                            .color(COLOR_BRAND_RED),
+                                                                        )
+                                                                        .truncate(),
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                                if !ord.project_name.trim().is_empty() {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            bold_text(&ord.project_name, 10.5)
+                                                                .color(COLOR_INK),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                }
+                                                let sum_bo: f64 =
+                                                    ord.items.iter().map(|i| i.qty.max(0.0)).sum();
+                                                let amt_part = if ord.total_amount > 0.0 {
+                                                    format!(" · {}", format_vnd(ord.total_amount))
+                                                } else {
+                                                    String::new()
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "{} {} · {} · {} bộ ({} dòng){}",
+                                                            ord.customer_name,
+                                                            if ord.customer_phone.is_empty() {
+                                                                "".into()
+                                                             } else {
+                                                                format!("({})", ord.customer_phone)
+                                                            },
+                                                            src_tag,
+                                                            sum_bo.round() as i64,
+                                                            ord.items.len(),
+                                                            amt_part
+                                                        ))
+                                                        .size(10.0)
+                                                        .color(COLOR_MUTED),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                if let Some((wf_lbl, wf_bg, wf_fg)) =
+                                                    order_workflow_summary_badge(&ord)
+                                                {
+                                                    ui.add_space(2.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        egui::Frame::new()
+                                                            .fill(wf_bg)
+                                                            .corner_radius(CornerRadius::same(4))
+                                                            .inner_margin(Margin::symmetric(5, 1))
+                                                            .show(ui, |ui| {
+                                                                ui.label(
+                                                                    bold_text(&wf_lbl, 9.0)
+                                                                        .color(wf_fg),
+                                                                );
+                                                            });
+                                                        if ord.open_issue_count > 0 && !wf_lbl.starts_with("⚠") {
+                                                            egui::Frame::new()
+                                                                .fill(COLOR_BRAND_RED_SOFT)
+                                                                .corner_radius(CornerRadius::same(4))
+                                                                .inner_margin(Margin::symmetric(5, 1))
+                                                                .show(ui, |ui| {
+                                                                    ui.label(
+                                                                        bold_text(
+                                                                            format!(
+                                                                                "⚠ {} lỗi",
+                                                                                ord.open_issue_count
+                                                                            ),
+                                                                            9.0,
+                                                                        )
+                                                                        .color(COLOR_DANGER),
+                                                                    );
+                                                                });
+                                                        }
+                                                    });
+                                                }
+                                            })
+                                            .response
+                                            .interact(egui::Sense::click());
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() {
+                                            let picked_id = ord.id;
+                                            state.selected_id = Some(picked_id);
+                                            state.draft = ord;
+                                            state.active_tracking = None;
+                                            state.is_editing = false;
+                                            state.show_advanced_fixed = false;
+                                            state.door_picker_open = false;
+                                            state.reset_row_editor_from_preset();
+                                            state.start_fetch_tracking(&ctx, cloud, picked_id);
+                                        }
+                                        ui.add_space(5.0);
+                                    }
+                                });
+                        });
+                });
             });
 
         let actual_w = left_resp
@@ -1740,6 +3070,7 @@ pub fn draw_orders_tab(
             .width()
             .clamp(MIN_LEFT_PANE_W, MAX_LEFT_PANE_W);
         state.left_pane_width = actual_w;
+        ui_layout.set_orders_left(actual_w, state.left_pane_collapsed);
         if !ctx.input(|i| i.pointer.any_down())
             && ((state.left_pane_width - state.last_saved_pane_width).abs() >= 1.0
                 || state.left_pane_collapsed != state.last_saved_pane_collapsed)
@@ -1801,13 +3132,19 @@ pub fn draw_orders_tab(
                                     });
 
                                 ui.add_space(6.0);
-                                if !state.is_editing {
+                                if !cloud.can_create_orders() {
+                                    state.is_editing = false;
+                                    ui.label(
+                                        bold_text("👁 Chỉ Xem (chờ Admin cấp quyền)", 10.5)
+                                            .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
+                                    );
+                                } else if !state.is_editing {
                                     if ui
                                         .add(mn_brand_red_button("✎ Sửa đơn hàng", 11.0))
                                         .clicked()
                                     {
                                         state.is_editing = true;
-                                        state.reset_row_editor();
+                                        state.reset_row_editor_from_preset();
                                     }
                                 } else {
                                     if ui
@@ -1832,7 +3169,8 @@ pub fn draw_orders_tab(
                                     {
                                         state.is_editing = false;
                                         state.show_advanced_fixed = false;
-                                        state.reset_row_editor();
+                                        state.door_picker_open = false;
+                                        state.reset_row_editor_from_preset();
                                         if state.draft.id > 0
                                             && let Some(orig) = state
                                                 .orders
@@ -1890,12 +3228,23 @@ pub fn draw_orders_tab(
                                         }
                                     }
                                 }
-                                if ui
-                                    .add(mn_primary_button("Đẩy sang Nesting (Tab 3)", 11.0))
-                                    .clicked()
+                                if cloud.can_create_orders()
+                                    && ui
+                                        .add(mn_primary_button("Đẩy sang Nesting (Tab 3)", 11.0))
+                                        .clicked()
                                 {
                                     let ord_snapshot = state.draft.clone();
-                                    push_order_to_nesting(studio, nesting, &ord_snapshot);
+                                    let tr_ref = state
+                                        .active_tracking
+                                        .as_ref()
+                                        .filter(|t| t.order.id == ord_snapshot.id);
+                                    push_order_to_nesting(
+                                        studio,
+                                        nesting,
+                                        &ord_snapshot,
+                                        tr_ref,
+                                        &cloud.api_base,
+                                    );
                                 }
                                 if ui
                                     .add(mn_secondary_button("Mở Web (/)", 11.0))
@@ -1903,7 +3252,7 @@ pub fn draw_orders_tab(
                                 {
                                     state.open_web_orders_page(cloud);
                                 }
-                                if state.draft.id > 0 {
+                                if state.draft.id > 0 && cloud.can_manage_orders() {
                                     if state.draft.status != "in_production"
                                         && ui
                                             .add_enabled(
@@ -1977,148 +3326,254 @@ pub fn draw_orders_tab(
 
                     ui.add_space(6.0);
 
+                    if state.draft.id > 0
+                        && let Some(tr) = state
+                            .active_tracking
+                            .as_ref()
+                            .filter(|t| t.order.id == state.draft.id)
+                            .cloned()
+                    {
+                        if let Some(act) = draw_remote_order_process_bar(
+                            ui,
+                            &tr,
+                            cloud,
+                            &cloud.api_base,
+                            &mut state.details_expanded,
+                            state.tracking_busy,
+                            panel_avail_w,
+                        ) {
+                            match act {
+                                WorkflowBarAction::SaleConfirm {
+                                    order_id,
+                                    delivery_date,
+                                } => {
+                                    state.start_sale_confirm(&ctx, cloud, order_id, delivery_date);
+                                }
+                                WorkflowBarAction::TechConfirm { order_id } => {
+                                    state.start_tech_confirm(&ctx, cloud, order_id);
+                                }
+                                WorkflowBarAction::GenerateAndPrintQr { order_id, size } => {
+                                    state.start_generate_and_print_qr(&ctx, cloud, order_id, size);
+                                }
+                                WorkflowBarAction::PrintExistingQr(sz) => {
+                                    let mut labels =
+                                        build_qr_labels_from_tracking(&tr, &cloud.api_base);
+                                    if labels.is_empty() {
+                                        labels = build_qr_labels_from_order(
+                                            &state.draft,
+                                            studio,
+                                            &cloud.api_base,
+                                        );
+                                    }
+                                    if let Err(err) =
+                                        open_qr_labels_in_browser_with_size(&tr.order.order_code, &labels, sz)
+                                    {
+                                        studio.notify(err, true);
+                                    }
+                                }
+                                WorkflowBarAction::OpenUrl(url) => {
+                                    state.open_url_in_browser(&url);
+                                }
+                                WorkflowBarAction::ResolveIssue { issue_id, action } => {
+                                    state.start_resolve_issue(&ctx, cloud, issue_id, action);
+                                }
+                                WorkflowBarAction::RefreshTracking(order_id) => {
+                                    state.start_fetch_tracking(&ctx, cloud, order_id);
+                                }
+                            }
+                        }
+                    } else {
+                        let order_key =
+                            OrderProcessStore::order_key(state.draft.id, &state.draft.order_code);
+                        let actor = actor_name_from_cloud(cloud);
+                        let order_label = if state.draft.order_code.trim().is_empty() {
+                            "Đơn nháp (mô phỏng)"
+                        } else {
+                            state.draft.order_code.trim()
+                        };
+                        if let Some(change) = draw_order_process_bar(
+                            ui,
+                            &mut state.process_store,
+                            &order_key,
+                            order_label,
+                            &actor,
+                            panel_avail_w,
+                        ) {
+                            let prev_status = state.draft.status.clone();
+                            state.draft.status = change.derived_status.into();
+                            if state.draft.id > 0
+                                && let Some(pos) =
+                                    state.orders.iter().position(|o| o.id == state.draft.id)
+                            {
+                                state.orders[pos].status = change.derived_status.into();
+                            }
+                            state.status_is_err = false;
+                            state.status_note = change.toast_msg.clone();
+                            studio.notify(change.toast_msg, false);
+                            if state.draft.id > 0
+                                && prev_status != change.derived_status
+                                && !state.busy
+                                && auth_headers_from_cloud(cloud).is_some()
+                            {
+                                state.start_status_update(
+                                    &ctx,
+                                    cloud,
+                                    state.draft.id,
+                                    change.derived_status,
+                                );
+                            }
+                        }
+                    }
+
+                    ui.add_space(6.0);
+
                     if state.is_editing {
                     // VÙNG 1 — CARD A: THÔNG TIN ĐƠN HÀNG (KHÔNG CỐ ĐỊNH -> TÁCH NHẬP)
                     egui::Frame::new()
                         .fill(COLOR_PANEL)
                         .stroke(Stroke::new(1.0, COLOR_LINE))
                         .corner_radius(6)
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
+                            let card_inner_w =
+                                (panel_avail_w - 44.0).min(ui.available_width()).max(560.0);
+                            ui.set_width(card_inner_w);
+
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    bold_text(
-                                        "1. THÔNG TIN ĐƠN HÀNG (Nhập tại đây -> Tự đổ lên phiếu chuẩn bên dưới)",
-                                        11.0,
+                                    brand_text(
+                                        "1. THÔNG TIN ĐƠN HÀNG (NHẬP LIỆU → TỰ ĐỘNG ĐỔ LÊN PHIẾU CHUẨN BÊN DƯỚI)",
+                                        11.5,
                                     )
                                     .color(COLOR_PRIMARY),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let adv_lbl = if state.show_advanced_fixed {
-                                            "▾ Ẩn phần cố định nhà máy"
-                                        } else {
-                                            "⚙ Phần cố định nhà máy (KT 27/7/10/4/4 · Bản vẽ · Chữ ký)"
-                                        };
-                                        if ui.add(mn_secondary_button(adv_lbl, 10.0)).clicked() {
-                                            state.show_advanced_fixed = !state.show_advanced_fixed;
-                                        }
+                                        let (cur_lbl, _, _) = status_label_color(&state.draft.status);
+                                        egui::ComboBox::from_id_salt("order_status_cb_top")
+                                            .selected_text(cur_lbl)
+                                            .width(118.0)
+                                            .show_ui(ui, |ui| {
+                                                for (code, lbl) in [
+                                                    ("new", "Mới lên đơn"),
+                                                    ("in_production", "Đang sản xuất"),
+                                                    ("completed", "Hoàn thành"),
+                                                    ("cancelled", "Đã hủy"),
+                                                ] {
+                                                    ui.selectable_value(
+                                                        &mut state.draft.status,
+                                                        code.to_string(),
+                                                        lbl,
+                                                    );
+                                                }
+                                            });
+                                        ui.label(bold_text("Trạng thái:", 10.5).color(COLOR_MUTED));
                                     },
                                 );
                             });
-                            ui.add_space(5.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(bold_text("Khách hàng *:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.customer_name)
-                                        .hint_text("Họ tên KH / Đại lý")
-                                        .desired_width(175.0),
-                                );
-                                ui.label(bold_text("SĐT *:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.customer_phone)
-                                        .hint_text("09xx...")
-                                        .desired_width(105.0),
-                                );
-                                ui.label(bold_text("Mã ĐH:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.order_code)
-                                        .font(bold_font(11.5))
-                                        .text_color(Color32::from_rgb(0xFF, 0x00, 0x00))
-                                        .desired_width(185.0),
-                                );
-                                ui.label(bold_text("Ngày lập:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.order_date)
-                                        .hint_text("dd/mm/yyyy")
-                                        .desired_width(86.0),
-                                );
-                                ui.label(
-                                    bold_text("Dự kiến giao:", 10.5)
-                                        .color(Color32::from_rgb(0x00, 0x00, 0xFF)),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.delivery_date)
-                                        .font(bold_font(11.5))
-                                        .text_color(Color32::from_rgb(0x00, 0x00, 0xFF))
-                                        .hint_text("dd/mm/yyyy")
-                                        .desired_width(86.0),
-                                );
+
+                            ui.add_space(6.0);
+                            draw_card_divider(ui, card_inner_w);
+                            ui.add_space(8.0);
+
+                            let red_c = Color32::from_rgb(0xFF, 0x00, 0x00);
+                            let blue_c = Color32::from_rgb(0x00, 0x00, 0xFF);
+
+                            let row1 = FormGridRow::allocate(ui, card_inner_w, FORM_GAP, &[1.0; 5]);
+                            row1.cell(ui, 0, "Tên khách hàng / Đại lý *", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.customer_name, "Họ tên KH...", None, false);
                             });
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(bold_text("Công trình:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.project_name)
-                                        .hint_text("Tên công trình / dự án")
-                                        .desired_width(165.0),
-                                );
-                                ui.label(bold_text("Địa chỉ:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.customer_address)
-                                        .hint_text("Địa chỉ giao hàng")
-                                        .desired_width(180.0),
-                                );
-                                ui.label(bold_text("Dày tường (GC):", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.wall_thickness_note)
-                                        .hint_text("Theo bảng chi tiết")
-                                        .desired_width(115.0),
-                                );
-                                ui.label(bold_text("Khung bao (GC):", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.frame_type_note)
-                                        .hint_text("Khung 100/120/202")
-                                        .desired_width(120.0),
-                                );
-                                ui.label(bold_text("Ghi chú:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.draft.note)
-                                        .hint_text("Ghi chú xưởng")
-                                        .desired_width(145.0),
-                                );
-                                ui.label(bold_text("Trạng thái:", 10.5).color(COLOR_MUTED));
-                                let (cur_lbl, _, _) = status_label_color(&state.draft.status);
-                                egui::ComboBox::from_id_salt("order_status_cb_top")
-                                    .selected_text(cur_lbl)
-                                    .width(110.0)
-                                    .show_ui(ui, |ui| {
-                                        for (code, lbl) in [
-                                            ("new", "Mới lên đơn"),
-                                            ("in_production", "Đang sản xuất"),
-                                            ("completed", "Hoàn thành"),
-                                            ("cancelled", "Đã hủy"),
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut state.draft.status,
-                                                code.to_string(),
-                                                lbl,
-                                            );
-                                        }
-                                    });
+                            row1.cell(ui, 1, "Số điện thoại *", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.customer_phone, "09xx...", None, false);
+                            });
+                            row1.cell(ui, 2, "Mã đơn hàng", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.order_code, "CH-...", Some(red_c), true);
+                            });
+                            row1.cell(ui, 3, "Ngày lập đơn", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.order_date, "dd/mm/yyyy", None, false);
+                            });
+                            row1.cell(ui, 4, "Dự kiến giao hàng", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.delivery_date, "dd/mm/yyyy", Some(blue_c), true);
                             });
 
-                            if state.show_advanced_fixed {
-                                ui.add_space(6.0);
-                                egui::Frame::new()
-                                    .fill(COLOR_PANEL_SUB)
-                                    .stroke(Stroke::new(1.0, COLOR_LINE))
-                                    .corner_radius(4)
-                                    .inner_margin(Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(bold_text("Dày khung:", 10.0).color(COLOR_INK));
-                                            ui.add(egui::DragValue::new(&mut state.draft.frame_thick).range(0.0..=200.0).speed(0.5));
-                                            ui.label(bold_text("Hở con bọ:", 10.0).color(Color32::from_rgb(0xFF, 0x00, 0x00)));
-                                            ui.add(egui::DragValue::new(&mut state.draft.tech_gap).range(0.0..=200.0).speed(0.5));
-                                            ui.label(bold_text("Hở nền:", 10.0).color(COLOR_INK));
-                                            ui.add(egui::DragValue::new(&mut state.draft.floor_gap).range(0.0..=200.0).speed(0.5));
-                                            ui.label(bold_text("Hở lề:", 10.0).color(COLOR_INK));
-                                            ui.add(egui::DragValue::new(&mut state.draft.hinge_gap).range(0.0..=200.0).speed(0.5));
-                                            ui.label(bold_text("Hở mồm khóa:", 10.0).color(COLOR_INK));
-                                            ui.add(egui::DragValue::new(&mut state.draft.lock_gap).range(0.0..=200.0).speed(0.5));
-                                            if ui.add(mn_secondary_button("Mặc định (27/7/10/4/4)", 10.0)).clicked() {
+                            ui.add_space(8.0);
+
+                            let row2 = FormGridRow::allocate(ui, card_inner_w, FORM_GAP, &[1.0; 5]);
+                            row2.cell(ui, 0, "Công trình / Dự án", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.project_name, "Tên công trình...", None, false);
+                            });
+                            row2.cell(ui, 1, "Địa chỉ giao hàng", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.customer_address, "Địa chỉ...", None, false);
+                            });
+                            row2.cell(ui, 2, "Độ dày tường (ghi chú)", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.wall_thickness_note, "Theo bảng chi tiết", None, false);
+                            });
+                            row2.cell(ui, 3, "Loại khung bao (ghi chú)", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.frame_type_note, "Khung 100 / 120 / 202", None, false);
+                            });
+                            row2.cell(ui, 4, "Ghi chú đơn hàng", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.draft.note, "Ghi chú xưởng...", None, false);
+                            });
+
+                            ui.add_space(8.0);
+
+                            egui::Frame::new()
+                                .fill(COLOR_PANEL_SUB)
+                                .stroke(Stroke::new(1.0, COLOR_LINE))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    let adv_inner_w = (card_inner_w - 22.0).max(520.0);
+                                    ui.set_width(adv_inner_w);
+
+                                    let toggle_arrow = if state.show_advanced_fixed { "▾" } else { "▸" };
+                                    let toggle_txt = format!(
+                                        "{toggle_arrow} ⚙ Phần cố định nhà máy (Thông số KT 27 / 7 / 10 / 4 / 4 · Bản vẽ · Chữ ký)"
+                                    );
+                                    let hdr_resp = ui
+                                        .allocate_ui_with_layout(
+                                            egui::vec2(adv_inner_w, 20.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        brand_text(toggle_txt, 10.5).color(COLOR_PRIMARY),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        )
+                                        .response
+                                        .interact(egui::Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if hdr_resp.clicked() {
+                                        state.show_advanced_fixed = !state.show_advanced_fixed;
+                                    }
+
+                                    if state.show_advanced_fixed {
+                                        ui.add_space(8.0);
+                                        let tech_row = FormGridRow::allocate(ui, adv_inner_w, FORM_GAP, &[1.0; 6]);
+                                        tech_row.cell(ui, 0, "1. Dày khung (mm)", COLOR_INK, |ui, w| {
+                                            draw_form_drag_value(ui, w, &mut state.draft.frame_thick, 0.0..=200.0, 0.5, false, None);
+                                        });
+                                        tech_row.cell(ui, 1, "2. Hở con bọ (mm)", red_c, |ui, w| {
+                                            draw_form_drag_value(ui, w, &mut state.draft.tech_gap, 0.0..=200.0, 0.5, false, Some(red_c));
+                                        });
+                                        tech_row.cell(ui, 2, "3. Hở nền (mm)", COLOR_INK, |ui, w| {
+                                            draw_form_drag_value(ui, w, &mut state.draft.floor_gap, 0.0..=200.0, 0.5, false, None);
+                                        });
+                                        tech_row.cell(ui, 3, "4. Hở lề (mm)", COLOR_INK, |ui, w| {
+                                            draw_form_drag_value(ui, w, &mut state.draft.hinge_gap, 0.0..=200.0, 0.5, false, None);
+                                        });
+                                        tech_row.cell(ui, 4, "5. Hở mồm khóa (mm)", COLOR_INK, |ui, w| {
+                                            draw_form_drag_value(ui, w, &mut state.draft.lock_gap, 0.0..=200.0, 0.5, false, None);
+                                        });
+                                        tech_row.cell(ui, 5, " ", COLOR_INK, |ui, w| {
+                                            if ui
+                                                .add_sized([w, FORM_CTRL_H], mn_secondary_button("Mặc định xưởng", 10.5))
+                                                .clicked()
+                                            {
                                                 state.draft.frame_thick = 27.0;
                                                 state.draft.tech_gap = 7.0;
                                                 state.draft.floor_gap = 10.0;
@@ -2126,23 +3581,33 @@ pub fn draw_orders_tab(
                                                 state.draft.lock_gap = 4.0;
                                             }
                                         });
-                                        ui.add_space(4.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(bold_text("Bản vẽ (Mục IV):", 10.0).color(COLOR_MUTED));
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut state.draft.drawing_note)
-                                                    .hint_text("Xem file bản vẽ kỹ thuật chi tiết đính kèm...")
-                                                    .desired_width(420.0),
+
+                                        ui.add_space(8.0);
+                                        let draw_row = FormGridRow::allocate(ui, adv_inner_w, FORM_GAP, &[1.0]);
+                                        draw_row.cell(ui, 0, "Ghi chú Mục IV (Bản vẽ sản xuất)", COLOR_INK, |ui, w| {
+                                            draw_form_text_edit(
+                                                ui,
+                                                w,
+                                                &mut state.draft.drawing_note,
+                                                "Xem file bản vẽ kỹ thuật chi tiết đính kèm...",
+                                                None,
+                                                false,
                                             );
-                                            ui.label(bold_text("Lập biểu:", 10.0).color(COLOR_MUTED));
-                                            ui.add(egui::TextEdit::singleline(&mut state.draft.prepared_by).desired_width(110.0));
-                                            ui.label(bold_text("Sản xuất:", 10.0).color(COLOR_MUTED));
-                                            ui.add(egui::TextEdit::singleline(&mut state.draft.production_by).desired_width(110.0));
-                                            ui.label(bold_text("Phê duyệt:", 10.0).color(COLOR_MUTED));
-                                            ui.add(egui::TextEdit::singleline(&mut state.draft.approved_by).desired_width(160.0));
                                         });
-                                    });
-                            }
+
+                                        ui.add_space(8.0);
+                                        let sig_row = FormGridRow::allocate(ui, adv_inner_w, FORM_GAP, &[1.0; 3]);
+                                        sig_row.cell(ui, 0, "Lập biểu", COLOR_INK, |ui, w| {
+                                            draw_form_text_edit(ui, w, &mut state.draft.prepared_by, "Người lập biểu", None, false);
+                                        });
+                                        sig_row.cell(ui, 1, "Bộ phận sản xuất", COLOR_INK, |ui, w| {
+                                            draw_form_text_edit(ui, w, &mut state.draft.production_by, "Bộ phận sản xuất", None, false);
+                                        });
+                                        sig_row.cell(ui, 2, "Phê duyệt", COLOR_INK, |ui, w| {
+                                            draw_form_text_edit(ui, w, &mut state.draft.approved_by, "Phê duyệt", None, false);
+                                        });
+                                    }
+                                });
                         });
 
                     ui.add_space(6.0);
@@ -2159,104 +3624,122 @@ pub fn draw_orders_tab(
                             },
                         ))
                         .corner_radius(6)
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
+                            let card_inner_w =
+                                (panel_avail_w - 44.0).min(ui.available_width()).max(560.0);
+                            ui.set_width(card_inner_w);
+
                             ui.horizontal(|ui| {
-                                if let Some(ei) = state.editing_row_idx {
-                                    ui.label(
-                                        bold_text(
-                                            format!("2. ĐANG SỬA DÒNG #{} (Nhấn dòng khác trên phiếu để đổi)", ei + 1),
-                                            11.0,
-                                        )
-                                        .color(Color32::from_rgb(0x1D, 0x4E, 0xD8)),
-                                    );
-                                } else {
-                                    ui.label(
-                                        bold_text(
-                                            "2. NHẬP DÒNG CỬA MỚI (Điền thông số rồi nhấn + Thêm dòng vào phiếu)",
-                                            11.0,
-                                        )
+                                ui.label(
+                                    brand_text("2. NHẬP / SỬA CHI TIẾT BỘ CỬA", 11.5)
                                         .color(COLOR_PRIMARY),
-                                    );
-                                }
+                                );
+                                let (badge_txt, badge_bg, badge_fg) =
+                                    if let Some(ei) = state.editing_row_idx {
+                                        (
+                                            format!("✎ Đang sửa dòng #{}", ei + 1),
+                                            Color32::from_rgb(0xFF, 0xFB, 0xEB),
+                                            Color32::from_rgb(0xB4, 0x53, 0x09),
+                                        )
+                                    } else {
+                                        (
+                                            "+ Nhập dòng cửa mới".to_string(),
+                                            COLOR_PRIMARY_SOFT,
+                                            COLOR_PRIMARY,
+                                        )
+                                    };
+                                egui::Frame::new()
+                                    .fill(badge_bg)
+                                    .corner_radius(3)
+                                    .inner_margin(Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(bold_text(badge_txt, 10.0).color(badge_fg));
+                                    });
                                 if state.editing_row_idx.is_some() {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui.add(mn_secondary_button("Hủy chọn / Nhập mới", 10.0)).clicked() {
-                                                state.reset_row_editor();
+                                                state.reset_row_editor_from_preset();
                                             }
                                         },
                                     );
                                 }
                             });
-                            ui.add_space(5.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(bold_text("Mẫu cửa:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.item_editor.door_code)
-                                        .hint_text("VD: Cửa phẳng...")
-                                        .desired_width(220.0),
-                                );
-                                egui::ComboBox::from_id_salt("ed_door_pick_cb")
-                                    .selected_text("Mẫu 2027 ▾")
-                                    .width(96.0)
-                                    .show_ui(ui, |ui| {
-                                        for prod in FACTORY_DOOR_PRODUCTS {
-                                            if ui
-                                                .selectable_label(state.item_editor.door_code == *prod, *prod)
-                                                .clicked()
-                                            {
-                                                state.item_editor.door_code = (*prod).to_string();
-                                            }
-                                        }
-                                    });
 
-                                ui.label(bold_text("Rộng (mm):", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut state.item_editor.opening_w)
-                                        .range(0.0..=5000.0)
-                                        .speed(1.0)
-                                        .custom_formatter(|v, _| if v == 0.0 { "0".into() } else { fmt_comma(v) })
-                                        .custom_parser(parse_comma_num),
+                            ui.add_space(6.0);
+                            draw_card_divider(ui, card_inner_w);
+                            ui.add_space(8.0);
+
+                            let ed_row1 = FormGridRow::allocate(
+                                ui,
+                                card_inner_w,
+                                FORM_GAP,
+                                &[2.35, 0.90, 0.90, 0.85, 0.70],
+                            );
+                            ed_row1.cell(ui, 0, "Tên sản phẩm (Mẫu cửa 2027)", COLOR_INK, |ui, w| {
+                                let pick_w = 94.0;
+                                let input_w = (w - pick_w - 4.0).max(80.0);
+                                let prev_door_code = state.item_editor.door_code.clone();
+                                draw_form_text_edit(
+                                    ui,
+                                    input_w,
+                                    &mut state.item_editor.door_code,
+                                    "VD: Cửa phẳng...",
+                                    None,
+                                    false,
                                 );
-                                ui.label(bold_text("Cao (mm):", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut state.item_editor.opening_h)
-                                        .range(0.0..=5000.0)
-                                        .speed(1.0)
-                                        .custom_formatter(|v, _| if v == 0.0 { "0".into() } else { fmt_comma(v) })
-                                        .custom_parser(parse_comma_num),
-                                );
-                                ui.label(bold_text("Dày tường:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut state.item_editor.wall_thick)
-                                        .range(0.0..=1000.0)
-                                        .speed(1.0)
-                                        .custom_formatter(|v, _| if v == 0.0 { "0".into() } else { fmt_comma(v) })
-                                        .custom_parser(parse_comma_num),
-                                );
-                                ui.label(bold_text("SL (bộ):", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut state.item_editor.qty)
-                                        .range(0.0..=10_000.0)
-                                        .speed(1.0)
-                                        .custom_formatter(|v, _| if v == 0.0 { "0".into() } else { fmt_comma(v) })
-                                        .custom_parser(parse_comma_num),
-                                );
+                                if state.item_editor.door_code != prev_door_code {
+                                    sync_item_door_type(&mut state.item_editor);
+                                }
+                                if ui
+                                    .add_sized(
+                                        [pick_w, FORM_CTRL_H],
+                                        mn_secondary_button("Chọn mẫu", 10.5),
+                                    )
+                                    .on_hover_text("Mở bảng chọn mẫu cửa dạng hình ảnh")
+                                    .clicked()
+                                {
+                                    state.door_picker_open = true;
+                                }
                             });
 
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(bold_text("Mã màu:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.item_editor.color_code)
-                                        .hint_text("VD: CH07 - W20")
-                                        .desired_width(120.0),
+                            ed_row1.cell(ui, 1, "Rộng ô chờ (mm)", COLOR_INK, |ui, w| {
+                                draw_form_drag_value(ui, w, &mut state.item_editor.opening_w, 0.0..=5000.0, 1.0, true, None);
+                            });
+                            ed_row1.cell(ui, 2, "Cao ô chờ (mm)", COLOR_INK, |ui, w| {
+                                draw_form_drag_value(ui, w, &mut state.item_editor.opening_h, 0.0..=5000.0, 1.0, true, None);
+                            });
+                            ed_row1.cell(ui, 3, "Dày tường (mm)", COLOR_INK, |ui, w| {
+                                draw_form_drag_value(ui, w, &mut state.item_editor.wall_thick, 0.0..=1000.0, 1.0, true, None);
+                            });
+                            ed_row1.cell(ui, 4, "Số lượng (bộ)", COLOR_INK, |ui, w| {
+                                draw_form_drag_value(ui, w, &mut state.item_editor.qty, 0.0..=10_000.0, 1.0, true, None);
+                            });
+
+                            ui.add_space(8.0);
+
+                            let ed_row2 = FormGridRow::allocate(
+                                ui,
+                                card_inner_w,
+                                FORM_GAP,
+                                &[1.40, 1.20, 1.20, 0.95, 0.95],
+                            );
+                            ed_row2.cell(ui, 0, "Mã màu (Hinoki 2027)", COLOR_INK, |ui, w| {
+                                let pick_w = 68.0;
+                                let input_w = (w - pick_w - 4.0).max(60.0);
+                                draw_form_text_edit(
+                                    ui,
+                                    input_w,
+                                    &mut state.item_editor.color_code,
+                                    "VD: CH07 - W20",
+                                    None,
+                                    false,
                                 );
                                 egui::ComboBox::from_id_salt("ed_color_pick_cb")
-                                    .selected_text("Màu ▾")
-                                    .width(72.0)
+                                    .selected_text("Màu")
+                                    .width(pick_w)
                                     .show_ui(ui, |ui| {
                                         for (col, rgb) in FACTORY_COLOR_SWATCHES {
                                             ui.horizontal(|ui| {
@@ -2278,16 +3761,18 @@ pub fn draw_orders_tab(
                                             });
                                         }
                                     });
+                            });
 
-                                ui.label(bold_text("Hướng mở:", 10.5).color(COLOR_MUTED));
+                            ed_row2.cell(ui, 1, "Hướng mở", COLOR_INK, |ui, w| {
                                 let dir_sel_txt = if state.item_editor.open_dir.trim().is_empty() {
-                                    "-- Hướng mở --"
+                                    "-- Chọn hướng mở --"
                                 } else {
                                     state.item_editor.open_dir.trim()
                                 };
                                 egui::ComboBox::from_id_salt("ed_dir_pick_cb")
                                     .selected_text(dir_sel_txt)
-                                    .width(145.0)
+                                    .truncate()
+                                    .width(w)
                                     .show_ui(ui, |ui| {
                                         if ui
                                             .selectable_label(state.item_editor.open_dir.is_empty(), "(Trống)")
@@ -2304,16 +3789,22 @@ pub fn draw_orders_tab(
                                             }
                                         }
                                     });
+                            });
 
-                                ui.label(bold_text("Loại khóa:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.item_editor.lock_type)
-                                        .hint_text("Khóa tay gạt...")
-                                        .desired_width(115.0),
+                            ed_row2.cell(ui, 2, "Loại khóa (Chỉ khoan lỗ khóa)", COLOR_INK, |ui, w| {
+                                let pick_w = 28.0;
+                                let input_w = (w - pick_w - 4.0).max(60.0);
+                                draw_form_text_edit(
+                                    ui,
+                                    input_w,
+                                    &mut state.item_editor.lock_type,
+                                    "Khóa tay gạt...",
+                                    None,
+                                    false,
                                 );
                                 egui::ComboBox::from_id_salt("ed_lock_pick_cb")
-                                    .selected_text("▾")
-                                    .width(24.0)
+                                    .selected_text("")
+                                    .width(pick_w)
                                     .show_ui(ui, |ui| {
                                         if ui
                                             .selectable_label(state.item_editor.lock_type.is_empty(), "(Trống)")
@@ -2330,22 +3821,16 @@ pub fn draw_orders_tab(
                                             }
                                         }
                                     });
-
-                                ui.label(bold_text("GĐ Khung dài:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.editor_ov_long)
-                                        .hint_text("Auto")
-                                        .desired_width(68.0),
-                                );
-                                ui.label(bold_text("GĐ Khung ngắn:", 10.5).color(COLOR_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.editor_ov_short)
-                                        .hint_text("Auto")
-                                        .desired_width(68.0),
-                                );
                             });
 
-                            ui.add_space(5.0);
+                            ed_row2.cell(ui, 3, "Ghi đè Khung dài", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.editor_ov_long, "Auto", None, false);
+                            });
+                            ed_row2.cell(ui, 4, "Ghi đè Khung ngắn", COLOR_INK, |ui, w| {
+                                draw_form_text_edit(ui, w, &mut state.editor_ov_short, "Auto", None, false);
+                            });
+
+                            ui.add_space(8.0);
                             let tech_preview_ord = CloudOrder {
                                 frame_thick: state.draft.frame_thick,
                                 tech_gap: state.draft.tech_gap,
@@ -2355,6 +3840,7 @@ pub fn draw_orders_tab(
                                 ..Default::default()
                             };
                             let mut preview_it = state.item_editor.clone();
+                            sync_item_door_type(&mut preview_it);
                             preview_it.frame_long_override = parse_opt_num(&state.editor_ov_long);
                             preview_it.frame_short_override = parse_opt_num(&state.editor_ov_short);
                             compute_item_specs(&tech_preview_ord, &mut preview_it);
@@ -2395,8 +3881,10 @@ pub fn draw_orders_tab(
                                 .fill(Color32::from_rgb(0xF0, 0xF5, 0xF8))
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(0xCC, 0xD6, 0xE0)))
                                 .corner_radius(4)
-                                .inner_margin(Margin::symmetric(10, 6))
+                                .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
+                                    let bar_inner_w = (card_inner_w - 22.0).max(520.0);
+                                    ui.set_width(bar_inner_w);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(
                                             bold_text(&spec_line, 11.0)
@@ -2413,10 +3901,11 @@ pub fn draw_orders_tab(
                                                         if ei < state.draft.items.len() {
                                                             state.draft.items.remove(ei);
                                                         }
-                                                        state.reset_row_editor();
+                                                        state.reset_row_editor_from_preset();
                                                     }
                                                     if ui.add(mn_secondary_button("Thiết kế (Tab 2)", 10.0)).clicked() {
                                                         let ord_snap = state.draft.clone();
+                                                        state.pending_production_open = Some((ord_snap.clone(), ei));
                                                         load_order_item_to_production(studio, &ord_snap, &preview_it);
                                                     }
                                                     if ui.add(mn_secondary_button("+ Nhân bản", 10.0)).clicked() {
@@ -2434,6 +3923,7 @@ pub fn draw_orders_tab(
                                                         ))
                                                         .clicked()
                                                     {
+                                                        let updated_snap = preview_it.clone();
                                                         if ei < state.draft.items.len() {
                                                             let mut updated = preview_it;
                                                             updated.stt = ei + 1;
@@ -2441,7 +3931,8 @@ pub fn draw_orders_tab(
                                                         }
                                                         state.status_is_err = false;
                                                         state.status_note = format!("Đã cập nhật dòng #{}.", ei + 1);
-                                                        state.reset_row_editor();
+                                                        state.capture_last_item_preset(&updated_snap);
+                                                        state.reset_row_editor_from_preset();
                                                     }
                                                 } else if ui
                                                     .add(mn_primary_button("+ Thêm dòng vào phiếu", 10.5))
@@ -2455,21 +3946,14 @@ pub fn draw_orders_tab(
                                                         state.status_is_err = true;
                                                         state.status_note = "Vui lòng nhập Mẫu cửa hoặc kích thước trước khi thêm.".into();
                                                     } else {
-                                                        let keep_door = state.item_editor.door_code.clone();
-                                                        let keep_color = state.item_editor.color_code.clone();
-                                                        let keep_dir = state.item_editor.open_dir.clone();
-                                                        let keep_lock = state.item_editor.lock_type.clone();
                                                         let mut added = preview_it;
                                                         added.id = 0;
                                                         added.stt = state.draft.items.len() + 1;
+                                                        state.capture_last_item_preset(&added);
                                                         state.draft.items.push(added);
                                                         state.status_is_err = false;
                                                         state.status_note = format!("Đã thêm dòng #{} vào phiếu.", state.draft.items.len());
-                                                        state.reset_row_editor();
-                                                        state.item_editor.door_code = keep_door;
-                                                        state.item_editor.color_code = keep_color;
-                                                        state.item_editor.open_dir = keep_dir;
-                                                        state.item_editor.lock_type = keep_lock;
+                                                        state.reset_row_editor_from_preset();
                                                     }
                                                 }
                                             },
@@ -2954,11 +4438,284 @@ pub fn draw_orders_tab(
                             if let Some(ei) = clicked_edit_row {
                                 state.select_row_for_edit(ei);
                             } else if clicked_blank_row {
-                                state.reset_row_editor();
+                                state.reset_row_editor_from_preset();
                             }
                         });
                 });
         });
+
+    draw_door_picker_modal(&ctx, state, studio);
+}
+
+enum PickerCardSource<'a> {
+    Catalog(&'static CatalogDoorEntry),
+    Template(&'a DoorTemplate),
+}
+
+fn draw_door_picker_modal(
+    ctx: &egui::Context,
+    state: &mut CloudOrderState,
+    studio: &StudioState,
+) {
+    if !state.door_picker_open || !state.is_editing {
+        state.door_picker_open = false;
+        return;
+    }
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.door_picker_open = false;
+        return;
+    }
+
+    let screen = ctx.content_rect();
+    let mut close_modal = false;
+    egui::Area::new(egui::Id::unique("orders_door_picker_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(96));
+            if resp.clicked() {
+                close_modal = true;
+            }
+        });
+
+    let mut win_open = true;
+    let mut picked_code: Option<String> = None;
+    let max_w = (screen.width() - 40.0).max(460.0);
+    let max_h = (screen.height() - 40.0).max(380.0);
+
+    egui::Window::new(
+        brand_text("Chọn Mẫu Cửa Composite — Catalogue 2027 & Thư Viện", 13.0)
+            .color(COLOR_PRIMARY),
+    )
+    .id(egui::Id::unique("orders_door_picker_win"))
+    .open(&mut win_open)
+    .order(egui::Order::Foreground)
+    .collapsible(false)
+    .resizable(true)
+    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+    .default_size([820.0, 560.0])
+    .max_size([max_w, max_h])
+    .frame(
+        egui::Frame::new()
+            .fill(COLOR_PANEL)
+            .stroke(Stroke::new(1.0, COLOR_LINE_DARK))
+            .corner_radius(8)
+            .inner_margin(Margin::same(12)),
+    )
+    .show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut state.door_picker_search)
+                    .hint_text("Tìm tên mẫu cửa (VD: phẳng, kính, vòm, huỳnh, ThuVienCanh)...")
+                    .desired_width((ui.available_width() - 96.0).max(200.0)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(mn_secondary_button("✕ Đóng", 10.5)).clicked() {
+                    close_modal = true;
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+            let total_cnt = CATALOG_DOOR_ENTRIES.len() + studio.templates.len();
+            let all_lbl = format!("Tất cả ({total_cnt})");
+            let all_btn = if state.door_picker_cat == "Tất cả" {
+                mn_primary_button(&all_lbl, 10.0)
+            } else {
+                mn_secondary_button(&all_lbl, 10.0)
+            };
+            if ui.add(all_btn).clicked() {
+                state.door_picker_cat = "Tất cả".into();
+            }
+            for cat in CATALOG_DOOR_CATEGORIES {
+                let cnt = CATALOG_DOOR_ENTRIES
+                    .iter()
+                    .filter(|e| e.cat == *cat)
+                    .count();
+                let lbl = format!("{cat} ({cnt})");
+                let active = state.door_picker_cat == *cat;
+                let btn = if active {
+                    mn_primary_button(&lbl, 10.0)
+                } else {
+                    mn_secondary_button(&lbl, 10.0)
+                };
+                if ui.add(btn).clicked() {
+                    state.door_picker_cat = (*cat).to_string();
+                }
+            }
+            let lib_lbl = format!("Thư viện CAD ({})", studio.templates.len());
+            let lib_active = state.door_picker_cat == "Thư viện CAD";
+            let lib_btn = if lib_active {
+                mn_primary_button(&lib_lbl, 10.0)
+            } else {
+                mn_secondary_button(&lib_lbl, 10.0)
+            };
+            if ui.add(lib_btn).clicked() {
+                state.door_picker_cat = "Thư viện CAD".into();
+            }
+        });
+
+        ui.add_space(6.0);
+        let div_w = ui.available_width().max(200.0);
+        let (div_rect, _) = ui.allocate_exact_size(egui::vec2(div_w, 1.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(div_rect, CornerRadius::ZERO, COLOR_LINE);
+        ui.add_space(6.0);
+
+        let q = state.door_picker_search.trim().to_lowercase();
+        let cat_f = state.door_picker_cat.as_str();
+        let mut cards: Vec<PickerCardSource<'_>> = Vec::new();
+        if cat_f == "Tất cả" || CATALOG_DOOR_CATEGORIES.contains(&cat_f) {
+            for entry in CATALOG_DOOR_ENTRIES {
+                if cat_f != "Tất cả" && entry.cat != cat_f {
+                    continue;
+                }
+                if !q.is_empty()
+                    && !entry.code.to_lowercase().contains(&q)
+                    && !entry.desc.to_lowercase().contains(&q)
+                    && !entry.cat.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                cards.push(PickerCardSource::Catalog(entry));
+            }
+        }
+        if cat_f == "Tất cả" || cat_f == "Thư viện CAD" {
+            for tpl in &studio.templates {
+                if !q.is_empty() && !tpl.name.to_lowercase().contains(&q) {
+                    continue;
+                }
+                cards.push(PickerCardSource::Template(tpl));
+            }
+        }
+
+        let scroll_h = ui.available_height().max(180.0);
+        egui::ScrollArea::vertical()
+            .id_salt("orders_door_picker_grid_scroll")
+            .max_height(scroll_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if cards.is_empty() {
+                    ui.label(
+                        bold_text("Không tìm thấy mẫu cửa khớp từ khóa.", 11.5).color(COLOR_MUTED),
+                    );
+                    return;
+                }
+
+                let avail_w = (ui.available_width() - 8.0).max(280.0);
+                let gap = 8.0_f32;
+                let cols = ((avail_w + gap) / (144.0 + gap)).floor().max(2.0) as usize;
+                let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+                    .max(120.0);
+                let cur_code = state.item_editor.door_code.trim();
+
+                for (row_idx, chunk) in cards.chunks(cols).enumerate() {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (col_idx, item) in chunk.iter().enumerate() {
+                            let (title, sub, code_val) = match item {
+                                PickerCardSource::Catalog(e) => {
+                                    (e.code.to_string(), e.desc.to_string(), e.code.to_string())
+                                }
+                                PickerCardSource::Template(t) => (
+                                    t.name.clone(),
+                                    format!(
+                                        "{}×{} · KB {}",
+                                        t.params.width.round() as i64,
+                                        t.params.height.round() as i64,
+                                        t.params.frame_depth.round() as i64
+                                    ),
+                                    t.name.clone(),
+                                ),
+                            };
+                            let selected = !cur_code.is_empty()
+                                && cur_code.eq_ignore_ascii_case(code_val.trim());
+
+                            ui.push_id(("door_pick_card", row_idx, col_idx), |ui| {
+                                let card_resp = egui::Frame::new()
+                                    .fill(if selected {
+                                        COLOR_PRIMARY_SOFT
+                                    } else {
+                                        COLOR_PANEL_SUB
+                                    })
+                                    .stroke(Stroke::new(
+                                        if selected { 1.8 } else { 1.0 },
+                                        if selected {
+                                            COLOR_BRAND_RED
+                                        } else {
+                                            COLOR_LINE
+                                        },
+                                    ))
+                                    .corner_radius(6)
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        let inner_w = (card_w - 18.0).max(96.0);
+                                        ui.set_width(inner_w);
+                                        ui.set_min_height(152.0);
+                                        ui.set_max_height(152.0);
+
+                                        ui.vertical_centered(|ui| {
+                                            let thumb_sz = egui::vec2(62.0, 90.0);
+                                            match item {
+                                                PickerCardSource::Catalog(e) => {
+                                                    draw_catalog_door_thumbnail(
+                                                        ui, e.kind, thumb_sz,
+                                                    );
+                                                }
+                                                PickerCardSource::Template(t) => {
+                                                    crate::panels::draw_template_thumbnail_sized(
+                                                        ui, t, thumb_sz,
+                                                    );
+                                                }
+                                            }
+                                            ui.add_space(5.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    bold_text(&title, 10.5).color(if selected {
+                                                        COLOR_BRAND_RED
+                                                    } else {
+                                                        COLOR_PRIMARY
+                                                    }),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&sub)
+                                                        .size(9.5)
+                                                        .color(COLOR_MUTED),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                if card_resp.clicked() {
+                                    picked_code = Some(code_val);
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            });
+    });
+
+    if let Some(code) = picked_code {
+        state.apply_picked_door_code(&code);
+    } else if !win_open || close_modal {
+        state.door_picker_open = false;
+    }
 }
 
 #[cfg(test)]
@@ -3304,5 +5061,326 @@ mod tests {
         let raw = serde_json::to_string(&custom).unwrap();
         let back = serde_json::from_str::<OrdersPaneLayout>(&raw).unwrap().clamped();
         assert_eq!(back, custom);
+    }
+
+    #[test]
+    fn deterministic_wing_qr_url_embeds_order_and_wing_details() {
+        let u = build_deterministic_wing_qr_url(
+            "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev/",
+            "CH-20261210-190",
+            1,
+            1,
+            2,
+            "CH-PHANG-02",
+        );
+        assert_eq!(
+            u,
+            "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev/m?ord=CH-20261210-190&wing=D01-01%2F02&door=CH-PHANG-02"
+        );
+    }
+}
+
+fn order_workflow_summary_badge(ord: &CloudOrder) -> Option<(String, Color32, Color32)> {
+    if ord.status == "cancelled" {
+        return None;
+    }
+    if ord.open_issue_count > 0 && ord.total_units == 0 {
+        return Some((
+            format!("⚠ {} lỗi", ord.open_issue_count),
+            COLOR_BRAND_RED_SOFT,
+            COLOR_DANGER,
+        ));
+    }
+    if ord.status == "completed" || (ord.total_units > 0 && ord.completed_units >= ord.total_units)
+    {
+        let lbl = if ord.total_units > 0 {
+            format!("✓ Đóng hộp {}/{}", ord.completed_units, ord.total_units)
+        } else {
+            "✓ Hoàn thành".to_string()
+        };
+        return Some((
+            lbl,
+            Color32::from_rgb(220, 252, 231),
+            Color32::from_rgb(21, 128, 61),
+        ));
+    }
+    if ord.total_units > 0 {
+        return Some((
+            format!("SX {}/{} cánh", ord.completed_units, ord.total_units),
+            COLOR_PRIMARY_SOFT,
+            COLOR_PRIMARY,
+        ));
+    }
+    if !ord.tech_prepared_at.trim().is_empty() {
+        return Some(("KT đã duyệt".to_string(), COLOR_PRIMARY_SOFT, COLOR_PRIMARY));
+    }
+    if !ord.sale_confirmed_at.trim().is_empty() {
+        return Some((
+            "Chờ KT QR".to_string(),
+            Color32::from_rgb(254, 243, 199),
+            Color32::from_rgb(180, 83, 9),
+        ));
+    }
+    Some((
+        "Chờ Sale XN".to_string(),
+        Color32::from_rgb(241, 245, 249),
+        COLOR_MUTED,
+    ))
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_order_rollup_defaults_and_zero_preserved() {
+        let legacy: CloudOrder = serde_json::from_str(r#"{"id":1,"order_code":"CH-1"}"#).unwrap();
+        assert_eq!(legacy.total_units, 0);
+        assert_eq!(legacy.completed_units, 0);
+        assert_eq!(legacy.open_issue_count, 0);
+        assert!(legacy.workflow_stage.is_empty());
+
+        let populated: CloudOrder = serde_json::from_str(
+            r#"{
+                "id": 2,
+                "order_code": "CH-2",
+                "workflow_stage": "in_production",
+                "sale_confirmed_at": "2026-12-11T09:00:00Z",
+                "total_units": 5,
+                "completed_units": 0,
+                "warehouse_in_units": 0,
+                "warehouse_out_units": 0,
+                "open_issue_count": 1
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(populated.workflow_stage, "in_production");
+        assert_eq!(populated.total_units, 5);
+        assert_eq!(populated.completed_units, 0);
+        assert_eq!(populated.open_issue_count, 1);
+    }
+
+    #[test]
+    fn sync_order_from_tracking_updates_all_rollup_fields() {
+        let mut ord = CloudOrder::new_draft();
+        ord.id = 42;
+        let tr = RemoteTrackingOrder {
+            id: 42,
+            order_code: "CH-42".into(),
+            customer_name: "Khách A".into(),
+            delivery_date: "2026-12-20".into(),
+            status: "in_production".into(),
+            workflow_stage: "in_stock".into(),
+            sale_confirmed_by: "Sale A".into(),
+            sale_confirmed_at: "2026-12-11T08:00:00Z".into(),
+            tech_prepared_by: "KT B".into(),
+            tech_prepared_at: "2026-12-11T08:30:00Z".into(),
+            total_units: 4,
+            completed_units: 4,
+            warehouse_in_units: 4,
+            warehouse_out_units: 1,
+            open_issue_count: 0,
+            ..Default::default()
+        };
+        sync_order_from_tracking(&mut ord, &tr);
+        assert_eq!(ord.status, "in_production");
+        assert_eq!(ord.delivery_date, "2026-12-20");
+        assert_eq!(ord.workflow_stage, "in_stock");
+        assert_eq!(ord.sale_confirmed_by, "Sale A");
+        assert_eq!(ord.tech_prepared_by, "KT B");
+        assert_eq!(ord.total_units, 4);
+        assert_eq!(ord.completed_units, 4);
+        assert_eq!(ord.warehouse_in_units, 4);
+        assert_eq!(ord.warehouse_out_units, 1);
+        assert_eq!(ord.open_issue_count, 0);
+    }
+
+    #[test]
+    fn delta_bootstrap_does_not_drop_seq_1_when_starting_from_zero() {
+        let mut last_seq = 0_i64;
+        let mut initialized = false;
+
+        // Initial bootstrap from empty server -> latest_seq = 0, no events, suppresses toast.
+        let notify_boot = apply_delta_cursor(&mut last_seq, &mut initialized, 0, false);
+        assert!(!notify_boot);
+        assert!(initialized);
+        assert_eq!(last_seq, 0);
+
+        // Next poll sees seq = 1 event -> MUST trigger notification & sync!
+        let notify_first_event = apply_delta_cursor(&mut last_seq, &mut initialized, 1, true);
+        assert!(notify_first_event);
+        assert_eq!(last_seq, 1);
+
+        // Poll with no new events -> no notification.
+        let notify_idle = apply_delta_cursor(&mut last_seq, &mut initialized, 1, false);
+        assert!(!notify_idle);
+        assert_eq!(last_seq, 1);
+    }
+
+    #[test]
+    fn compute_grid_col_widths_matches_web_proportions() {
+        let gap = 8.0_f32;
+        let total_w = 1000.0_f32;
+
+        let cols5 = compute_grid_col_widths(total_w, gap, &[1.0; 5]);
+        assert_eq!(cols5.len(), 5);
+        for w in &cols5 {
+            assert!((*w - 193.6).abs() < 1e-3);
+        }
+        assert!((cols5.iter().sum::<f32>() - (total_w - 4.0 * gap)).abs() < 1e-3);
+
+        let ed1 = compute_grid_col_widths(total_w, gap, &[1.85, 1.10, 0.85, 0.85, 0.85, 0.75]);
+        assert_eq!(ed1.len(), 6);
+        assert!((ed1.iter().sum::<f32>() - (total_w - 5.0 * gap)).abs() < 1e-3);
+        assert!((ed1[0] / ed1[1] - 1.85 / 1.10).abs() < 1e-4);
+
+        let ed2 = compute_grid_col_widths(total_w, gap, &[1.40, 1.20, 1.20, 0.95, 0.95]);
+        assert_eq!(ed2.len(), 5);
+        assert!((ed2.iter().sum::<f32>() - (total_w - 4.0 * gap)).abs() < 1e-3);
+        assert!((ed2[0] / ed2[3] - 1.40 / 0.95).abs() < 1e-4);
+
+        let x0 = 120.0_f32;
+        let spans = compute_grid_col_spans(x0, total_w, gap, &[1.85, 1.10, 0.85, 0.85, 0.85, 0.75]);
+        assert_eq!(spans.len(), 6);
+        assert!((spans[0].0 - x0).abs() < 1e-4);
+        for pair in spans.windows(2) {
+            let (x_a, w_a) = pair[0];
+            let (x_b, _) = pair[1];
+            assert!((x_b - (x_a + w_a + gap)).abs() < 1e-4);
+        }
+        let &(last_x, last_w) = spans.last().unwrap();
+        assert!(((last_x + last_w) - (x0 + total_w)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn catalog_door_entries_match_factory_products_1to1() {
+        assert_eq!(CATALOG_DOOR_ENTRIES.len(), FACTORY_DOOR_PRODUCTS.len());
+        for (entry, prod) in CATALOG_DOOR_ENTRIES.iter().zip(FACTORY_DOOR_PRODUCTS.iter()) {
+            assert_eq!(entry.code, *prod);
+            assert!(!entry.cat.is_empty());
+            assert!(!entry.desc.is_empty());
+        }
+    }
+
+    #[test]
+    fn apply_picked_door_code_infers_type_and_closes_modal() {
+        let mut state = CloudOrderState::new();
+        state.door_picker_open = true;
+
+        state.apply_picked_door_code("Cửa phẳng");
+        assert_eq!(state.item_editor.door_code, "Cửa phẳng");
+        assert_eq!(state.item_editor.door_type, "flat");
+        assert!(!state.door_picker_open);
+
+        state.door_picker_open = true;
+        state.apply_picked_door_code("Cửa vòm cung");
+        assert_eq!(state.item_editor.door_code, "Cửa vòm cung");
+        assert_eq!(state.item_editor.door_type, "cnc");
+        assert!(!state.door_picker_open);
+    }
+
+    #[test]
+    fn recompute_totals_auto_confirms_door_type() {
+        let mut ord = CloudOrder {
+            id: 10,
+            order_code: "CH-AUTO".into(),
+            items: vec![
+                CloudOrderItem {
+                    door_code: "Cửa phẳng".into(),
+                    door_type: "cnc".into(),
+                    opening_w: 900.0,
+                    opening_h: 2200.0,
+                    ..Default::default()
+                },
+                CloudOrderItem {
+                    door_code: "Cửa nẹp kim loại 1 sọc".into(),
+                    door_type: String::new(),
+                    opening_w: 850.0,
+                    opening_h: 2150.0,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        ord.recompute_totals();
+        assert_eq!(ord.items[0].door_type, "flat");
+        assert_eq!(ord.items[1].door_type, "cnc");
+    }
+
+    #[test]
+    fn last_item_preset_atomic_roundtrip_preserves_value_zero() {
+        let tmp = std::env::temp_dir().join(format!(
+            "chinhuei_last_item_preset_test_{}.json",
+            std::process::id()
+        ));
+        let tmp_leftover = tmp.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&tmp_leftover);
+
+        let preset = LastOrderItemPreset {
+            door_code: "Cửa phẳng".into(),
+            opening_w: 0.0,
+            opening_h: 2200.0,
+            wall_thick: 0.0,
+            qty: 0.0,
+            color_code: "CH07 - W20".into(),
+            open_dir: "PHẢI VÀO".into(),
+            lock_type: "Khóa tay gạt".into(),
+            frame_long_override: Some(0.0),
+            frame_short_override: Some(886.0),
+        };
+        save_last_item_preset_to(&tmp, &preset);
+        assert!(!tmp_leftover.exists());
+
+        let loaded = load_last_item_preset_from(&tmp).expect("preset loaded");
+        assert_eq!(loaded, preset);
+        assert_eq!(loaded.opening_w, 0.0);
+        assert_eq!(loaded.wall_thick, 0.0);
+        assert_eq!(loaded.qty, 0.0);
+        assert_eq!(loaded.frame_long_override, Some(0.0));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn preset_lifecycle_keeps_fields_on_add_and_clears_blank_on_reset() {
+        let mut state = CloudOrderState::new();
+        let added = CloudOrderItem {
+            door_code: "Cửa phẳng".into(),
+            door_type: "flat".into(),
+            opening_w: 900.0,
+            opening_h: 2200.0,
+            wall_thick: 130.0,
+            qty: 3.0,
+            color_code: "CH07 - W20".into(),
+            open_dir: "TRÁI VÀO".into(),
+            lock_type: "Khóa tay gạt".into(),
+            frame_long_override: Some(0.0),
+            frame_short_override: Some(886.0),
+            ..Default::default()
+        };
+        state.capture_last_item_preset_no_io(&added);
+        state.editing_row_idx = Some(0);
+        state.reset_row_editor_from_preset();
+
+        assert!(state.editing_row_idx.is_none());
+        assert_eq!(state.item_editor.door_code, "Cửa phẳng");
+        assert_eq!(state.item_editor.door_type, "flat");
+        assert_eq!(state.item_editor.opening_w, 900.0);
+        assert_eq!(state.item_editor.opening_h, 2200.0);
+        assert_eq!(state.item_editor.wall_thick, 130.0);
+        assert_eq!(state.item_editor.qty, 3.0);
+        assert_eq!(state.item_editor.color_code, "CH07 - W20");
+        assert_eq!(state.item_editor.open_dir, "TRÁI VÀO");
+        assert_eq!(state.item_editor.lock_type, "Khóa tay gạt");
+        assert_eq!(state.editor_ov_long, "0");
+        assert_eq!(state.editor_ov_short, "886");
+
+        // Pressing "Làm mới ô" clears blank while keeping saved preset intact
+        state.reset_row_editor();
+        assert!(state.item_editor.door_code.is_empty());
+        assert_eq!(state.item_editor.opening_w, 0.0);
+        assert!(state.editor_ov_long.is_empty());
+        assert!(state.last_item_preset.is_some());
     }
 }

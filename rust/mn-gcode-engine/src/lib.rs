@@ -14,8 +14,8 @@ pub use label_settings::{
     load_public_mn_gcode_labels,
 };
 pub use part_bridge::{
-    DoorQueueItem, build_nesting_job, collect_template_layer_summaries, door_item_to_parts,
-    door_item_to_parts_for_board,
+    DoorQueueItem, UnitQrLabel, build_nesting_job, collect_template_layer_summaries,
+    door_item_to_parts, door_item_to_parts_for_board,
 };
 pub use post_processor::{emit_sheet_filename, emit_sheet_gcode, export_sheet_dxf};
 pub use settings::{
@@ -148,6 +148,10 @@ mod tests {
     fn label_presets_and_public_import_preserve_zero() {
         let defaults = LabelSettingsStore::default_presets();
         assert_eq!(defaults.templates.len(), 2);
+        assert_eq!(defaults.templates[0].width, 80.0);
+        assert_eq!(defaults.templates[0].height, 80.0);
+        assert_eq!(defaults.templates[1].width, 100.0);
+        assert_eq!(defaults.templates[1].height, 100.0);
         assert!(!defaults.active_template().fields.is_empty());
 
         let (seeded, idx, _note) = import_from_public_mn_gcode();

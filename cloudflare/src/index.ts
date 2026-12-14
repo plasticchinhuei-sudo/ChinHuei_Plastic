@@ -1,6 +1,19 @@
 import { ADMIN_HTML } from './admin_ui';
+import { JSQR_INLINE_JS } from './jsqr_inline';
+import { MOBILE_MANIFEST_JSON, MOBILE_PWA_HTML, MOBILE_SW_JS } from './mobile_pwa_ui';
 import { ORDER_HTML } from './order_ui';
 import { REGISTER_HTML } from './register_ui';
+import { TRACK_DASHBOARD_HTML } from './track_dashboard_ui';
+import {
+  computeUserAccess,
+  emitSyncEvent,
+  ensureWorkflowTables,
+  getLatestSyncSeq,
+  getUserStagePermissions,
+  handleWorkflowApi,
+  inferDoorType,
+  resolveAdminActor,
+} from './workflow_backend';
 
 export interface Env {
   DB: D1Database;
@@ -9,6 +22,11 @@ export interface Env {
   BRAND_OWNER: string;
   ADMIN_API_KEY: string;
   LICENSE_SIGNING_SECRET: string;
+  MAIL_WEBHOOK_URL?: string;
+  MAIL_WEBHOOK_SECRET?: string;
+  RESEND_API_KEY?: string;
+  BREVO_API_KEY?: string;
+  MAIL_FROM?: string;
 }
 
 interface LicenseRow {
@@ -234,24 +252,257 @@ async function ensureUserDevicesTable(db: D1Database): Promise<void> {
     .run();
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = await sha256Bytes(input);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+let authSchemaReady = false;
+async function ensureAuthVerificationTables(db: D1Database): Promise<void> {
+  if (authSchemaReady) return;
+  try {
+    const info = await db.prepare(`PRAGMA table_info(users)`).all<{ name: string }>();
+    const cols = new Set((info.results ?? []).map((c) => c.name));
+    if (!cols.has('email_verified')) {
+      await db.prepare(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`).run();
+    }
+    if (!cols.has('email_verified_at')) {
+      await db.prepare(`ALTER TABLE users ADD COLUMN email_verified_at TEXT NOT NULL DEFAULT ''`).run();
+    }
+  } catch {
+    // ignore if table not ready yet
+  }
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS email_verifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        email TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        otp_code TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )`,
+    )
+    .run();
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(lower(email), id DESC)`)
+    .run();
+  authSchemaReady = true;
+}
+
+let defaultAdminSynced = false;
+const SUPER_ADMIN_EMAIL = 'plasticchinhuei@gmail.com';
+const SUPER_ADMIN_DEFAULT_PASS = 'admin@1';
+
 async function ensureDefaultAdminUser(db: D1Database): Promise<void> {
-  const existing = await db
-    .prepare(`SELECT id FROM users WHERE lower(email) = 'admin' LIMIT 1`)
-    .first<{ id: number }>();
-  if (existing) return;
+  if (defaultAdminSynced) return;
+  await ensureAuthVerificationTables(db);
+  await db.batch([
+    db.prepare(`DELETE FROM user_devices WHERE user_id IN (SELECT id FROM users WHERE lower(email) = 'admin')`),
+    db.prepare(`DELETE FROM email_verifications WHERE lower(email) = 'admin'`),
+    db.prepare(`DELETE FROM users WHERE lower(email) = 'admin'`),
+  ]);
+  try {
+    await db
+      .prepare(`DELETE FROM user_stage_permissions WHERE user_id NOT IN (SELECT id FROM users)`)
+      .run();
+  } catch {
+    // ignore if table not created yet
+  }
+
   const roleRow = await db
     .prepare(`SELECT id FROM roles WHERE code = 'super_admin' LIMIT 1`)
     .first<{ id: number }>();
   const roleId = roleRow?.id ?? 1;
-  const passHash = await hashPassword('admin');
   const ts = nowIso();
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO users (email, full_name, phone, password_hash, role_id, status, created_at, updated_at)
-       VALUES ('admin', 'Quản Trị Viên (Test)', '', ?, ?, 'active', ?, ?)`,
-    )
-    .bind(passHash, roleId, ts, ts)
-    .run();
+
+  const existing = await db
+    .prepare(`SELECT id FROM users WHERE lower(email) = ? LIMIT 1`)
+    .bind(SUPER_ADMIN_EMAIL)
+    .first<{ id: number }>();
+  if (!existing) {
+    const passHash = await hashPassword(SUPER_ADMIN_DEFAULT_PASS);
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO users (email, full_name, phone, password_hash, role_id, status, email_verified, email_verified_at, created_at, updated_at)
+         VALUES (?, 'Super Admin ChinHuei', '', ?, ?, 'active', 1, ?, ?, ?)`,
+      )
+      .bind(SUPER_ADMIN_EMAIL, passHash, roleId, ts, ts, ts)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE users
+         SET role_id = ?, status = 'active', email_verified = 1,
+             email_verified_at = CASE WHEN email_verified_at = '' THEN ? ELSE email_verified_at END,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(roleId, ts, ts, existing.id)
+      .run();
+  }
+  defaultAdminSynced = true;
+}
+
+function generateEmailOtpCode(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+function generateEmailVerifyToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
+async function sendVerificationEmail(
+  env: Env,
+  params: { to: string; fullName: string; verifyUrl: string; otpCode: string },
+): Promise<{ delivered: boolean; provider: string; error?: string }> {
+  const subject = '[CHIN HUEI] Xác nhận Gmail đăng ký tài khoản';
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:0 auto;padding:22px;border:1px solid #e2e8f0;border-radius:12px;">
+    <h2 style="color:#e10009;margin:0 0 10px;">CHIN HUEI Door Studio</h2>
+    <p>Xin chào <strong>${params.fullName}</strong>,</p>
+    <p>Bạn vừa đăng ký tài khoản bằng Gmail <strong>${params.to}</strong>.</p>
+    <p>Vui lòng bấm nút bên dưới để xác nhận Gmail ngay:</p>
+    <p style="margin:20px 0;">
+      <a href="${params.verifyUrl}" style="display:inline-block;background:#e10009;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:700;">Xác Nhận Gmail Ngay</a>
+    </p>
+    <p style="font-size:12px;color:#64748b;word-break:break-all;">Hoặc copy đường dẫn này mở trên trình duyệt:<br/>${params.verifyUrl}</p>
+    <p style="font-size:12.5px;color:#475569;">Lưu ý: Sau khi xác nhận Gmail, tài khoản ở chế độ <strong>Chỉ Xem</strong>. Chỉ Quản trị viên (<code>${SUPER_ADMIN_EMAIL}</code>) mới có thể cấp quyền thao tác.</p>
+  </div>`;
+  const text = `Xin chao ${params.fullName},\nBam link sau de xac nhan Gmail ngay:\n${params.verifyUrl}\n(Sau khi xac nhan, tai khoan mac dinh Chi Xem cho den khi Admin cap quyen).`;
+
+  const readErrDetail = async (res: Response): Promise<string> => {
+    try {
+      const raw = (await res.text()).trim().replace(/\s+/g, ' ');
+      return raw ? `HTTP ${res.status}: ${raw.slice(0, 180)}` : `HTTP ${res.status}`;
+    } catch {
+      return `HTTP ${res.status}`;
+    }
+  };
+
+  if (env.MAIL_WEBHOOK_URL && env.MAIL_WEBHOOK_URL.trim()) {
+    try {
+      const res = await fetch(env.MAIL_WEBHOOK_URL.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secret: env.MAIL_WEBHOOK_SECRET || '',
+          to: params.to,
+          subject,
+          html,
+          text,
+        }),
+      });
+      const raw = (await res.text()).trim();
+      let parsed: { ok?: boolean; error?: string } | null = null;
+      try {
+        parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
+      } catch {
+        parsed = null;
+      }
+      if (res.ok && parsed && parsed.ok === true) {
+        return { delivered: true, provider: 'apps_script_gmail' };
+      }
+      const errDetail =
+        parsed?.error ||
+        (raw ? `HTTP ${res.status}: ${raw.replace(/\s+/g, ' ').slice(0, 180)}` : `HTTP ${res.status}`);
+      return { delivered: false, provider: 'apps_script_gmail', error: errDetail };
+    } catch (e) {
+      return { delivered: false, provider: 'apps_script_gmail', error: String(e) };
+    }
+  }
+
+  if (env.RESEND_API_KEY && env.RESEND_API_KEY.trim()) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`,
+        },
+        body: JSON.stringify({
+          from: env.MAIL_FROM?.trim() || 'CHIN HUEI <onboarding@resend.dev>',
+          to: [params.to],
+          subject,
+          html,
+          text,
+        }),
+      });
+      if (res.ok) return { delivered: true, provider: 'resend' };
+      return { delivered: false, provider: 'resend', error: await readErrDetail(res) };
+    } catch (e) {
+      return { delivered: false, provider: 'resend', error: String(e) };
+    }
+  }
+
+  if (env.BREVO_API_KEY && env.BREVO_API_KEY.trim()) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-key': env.BREVO_API_KEY.trim(),
+        },
+        body: JSON.stringify({
+          sender: { name: 'CHIN HUEI Door Studio', email: env.MAIL_FROM?.trim() || SUPER_ADMIN_EMAIL },
+          to: [{ email: params.to, name: params.fullName }],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+      });
+      if (res.ok) return { delivered: true, provider: 'brevo' };
+      return { delivered: false, provider: 'brevo', error: await readErrDetail(res) };
+    } catch (e) {
+      return { delivered: false, provider: 'brevo', error: String(e) };
+    }
+  }
+
+  return { delivered: false, provider: 'none', error: 'mail_relay_not_configured' };
+}
+
+function renderEmailVerifyPage(ok: boolean, message: string, email?: string): string {
+  const color = ok ? '#16a34a' : '#b91c1c';
+  const bg = ok ? '#f0fdf4' : '#fef2f2';
+  const title = ok ? 'Xác Nhận Gmail Thành Công' : 'Xác Nhận Gmail Không Thành Công';
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CHIN HUEI · ${title}</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f1f5f9; color: #0f172a; padding: 24px 14px; }
+    .card { max-width: 480px; margin: 36px auto; background: #fff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 22px; box-shadow: 0 12px 28px rgba(15,23,42,0.08); }
+    .box { background: ${bg}; border: 1.5px solid ${color}; border-radius: 10px; padding: 14px; margin: 14px 0; color: ${color}; font-weight: 700; }
+    .btn { display: inline-block; padding: 10px 16px; border-radius: 8px; background: #e10009; color: #fff; text-decoration: none; font-weight: 700; font-size: 13.5px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0;color:#e10009;">CHIN HUEI · Xác Thực Gmail</h2>
+    <div class="box">${message}</div>
+    ${email ? `<p style="font-size:13px;color:#475569;">Gmail: <strong>${email}</strong></p>` : ''}
+    <p style="font-size:13px;color:#475569;line-height:1.5;">Lưu ý: Tài khoản mới đăng ký mặc định chỉ có quyền <strong>Chỉ Xem</strong>. Hãy liên hệ Quản trị viên (<strong>${SUPER_ADMIN_EMAIL}</strong>) tại cổng Quản trị để được cấp quyền thao tác.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+      <a class="btn" href="/orders">Đăng Nhập Xem Hệ Thống</a>
+      <a class="btn" style="background:#33449c;" href="/register">Quay Lại Đăng Ký</a>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+async function ensureDefaultAdminUserLegacyRemoved(): Promise<void> {
+  // replaced by ensureDefaultAdminUser above
 }
 
 function generateLicenseKey(): string {
@@ -410,6 +661,7 @@ interface OrderItemRow {
 interface OrderItemInput {
   stt?: number;
   door_code?: string;
+  door_type?: string;
   qty?: number;
   unit?: string;
   line_total?: number;
@@ -493,6 +745,7 @@ const ORDER_ITEM_EXTRA_COLUMNS: readonly [string, string][] = [
   ['frame_short', 'REAL NOT NULL DEFAULT 0'],
   ['frame_long_override', 'REAL DEFAULT NULL'],
   ['frame_short_override', 'REAL DEFAULT NULL'],
+  ['door_type', "TEXT NOT NULL DEFAULT 'cnc'"],
 ];
 
 let ordersSchemaReady = false;
@@ -537,6 +790,7 @@ async function ensureOrdersTables(db: D1Database): Promise<void> {
         order_id INTEGER NOT NULL,
         stt INTEGER NOT NULL,
         door_code TEXT NOT NULL,
+        door_type TEXT NOT NULL DEFAULT 'cnc',
         qty REAL NOT NULL DEFAULT 1,
         unit TEXT NOT NULL DEFAULT 'Bộ',
         line_total REAL NOT NULL DEFAULT 0,
@@ -691,9 +945,25 @@ function computeCompositeItem(raw: OrderItemInput, tech: OrderTechParams) {
 async function verifyOrderActor(
   request: Request,
   env: Env,
-): Promise<{ userId: number | null; accountId: string; isAdmin: boolean } | null> {
+): Promise<{
+  userId: number | null;
+  accountId: string;
+  roleCode: string;
+  permissions: string[];
+  isAdmin: boolean;
+  canCreateOrders: boolean;
+  canManageOrders: boolean;
+} | null> {
   if (await verifyAdmin(request, env)) {
-    return { userId: null, accountId: 'admin_key', isAdmin: true };
+    return {
+      userId: null,
+      accountId: 'admin_key',
+      roleCode: 'super_admin',
+      permissions: ['app.use', 'orders.create', 'orders.manage'],
+      isAdmin: true,
+      canCreateOrders: true,
+      canManageOrders: true,
+    };
   }
   const accountId = (request.headers.get('X-Account-Id') || '').trim().toLowerCase();
   const hwid = (request.headers.get('X-Account-Hwid') || '').trim();
@@ -724,10 +994,27 @@ async function verifyOrderActor(
     .first<{ id: number; email: string; status: string; role_code: string }>();
   if (!user || user.status !== 'active') return null;
 
+  try {
+    const dev = await env.DB.prepare(
+      `SELECT is_active FROM user_devices WHERE user_id = ? AND machine_hwid = ? LIMIT 1`,
+    )
+      .bind(user.id, hwid)
+      .first<{ is_active: number }>();
+    if (dev && dev.is_active !== 1) return null;
+  } catch {
+    // ignore if table not initialized
+  }
+
+  const rbac = await getLicensePermissions(env.DB, user.id);
+  const access = computeUserAccess(user.role_code, rbac.permissions, []);
   return {
     userId: user.id,
     accountId: user.email,
-    isAdmin: user.role_code === 'super_admin' || user.role_code === 'dealer_admin',
+    roleCode: user.role_code,
+    permissions: rbac.permissions,
+    isAdmin: user.role_code === 'super_admin' || user.role_code === 'dealer_admin' || user.role_code === 'production_manager',
+    canCreateOrders: access.orders_create,
+    canManageOrders: access.orders_manage,
   };
 }
 
@@ -744,6 +1031,7 @@ async function loadOrderWithItems(db: D1Database, orderId: number) {
 interface NormalizedOrderItem {
   stt: number;
   door_code: string;
+  door_type: 'cnc' | 'flat';
   qty: number;
   unit: string;
   line_total: number;
@@ -793,9 +1081,13 @@ function normalizeOrderItems(
       return { items: [], totalAmount: 0, error: `Dòng ${i + 1}: Thành tiền không hợp lệ` };
     }
     const comp = computeCompositeItem(r, tech);
+    const rawType = String(r?.door_type || '').trim().toLowerCase();
+    const doorType: 'cnc' | 'flat' =
+      rawType === 'flat' ? 'flat' : rawType === 'cnc' ? 'cnc' : inferDoorType(doorCode);
     items.push({
       stt: i + 1,
       door_code: doorCode,
+      door_type: doorType,
       qty,
       unit,
       line_total: lineTotal,
@@ -812,16 +1104,17 @@ function prepareInsertOrderItems(db: D1Database, orderId: number, items: Normali
     db
       .prepare(
         `INSERT INTO order_items (
-          order_id, stt, door_code, qty, unit, line_total, note,
+          order_id, stt, door_code, door_type, qty, unit, line_total, note,
           opening_w, opening_h, wall_thick, leaf_w, leaf_h,
           color_code, open_dir, lock_type, board_size, frame_type,
           frame_long, frame_short, frame_long_override, frame_short_override
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         orderId,
         it.stt,
         it.door_code,
+        it.door_type,
         it.qty,
         it.unit,
         it.line_total,
@@ -875,6 +1168,99 @@ export default {
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         });
       }
+      if (method === 'GET' && path === '/verify-email') {
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
+        const token = (url.searchParams.get('token') || '').trim();
+        const email = (url.searchParams.get('email') || '').trim().toLowerCase();
+        if (!token || !email) {
+          return new Response(renderEmailVerifyPage(false, 'Thiếu token hoặc địa chỉ Gmail xác nhận.'), {
+            status: 400,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        const tokenHash = await sha256Hex(token);
+        const row = await env.DB.prepare(
+          `SELECT id, user_id, expires_at, used_at FROM email_verifications
+           WHERE lower(email) = ? AND token_hash = ?
+           ORDER BY id DESC LIMIT 1`,
+        )
+          .bind(email, tokenHash)
+          .first<{ id: number; user_id: number; expires_at: string; used_at: string }>();
+        if (!row) {
+          return new Response(renderEmailVerifyPage(false, 'Link xác nhận Gmail không hợp lệ hoặc đã hết hạn.', email), {
+            status: 400,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        const ts = nowIso();
+        if (row.used_at) {
+          return new Response(renderEmailVerifyPage(true, '✓ Gmail này đã được xác nhận trước đó!', email), {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        if (row.expires_at < ts) {
+          return new Response(renderEmailVerifyPage(false, 'Link xác nhận đã hết hạn. Vui lòng bấm Gửi lại email trên trang /register.', email), {
+            status: 400,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        await env.DB.batch([
+          env.DB.prepare(`UPDATE users SET email_verified = 1, email_verified_at = ?, updated_at = ? WHERE id = ?`).bind(ts, ts, row.user_id),
+          env.DB.prepare(`UPDATE email_verifications SET used_at = ? WHERE id = ?`).bind(ts, row.id),
+        ]);
+        await logAudit(env.DB, 'auth.verify_email', 'user', String(row.user_id), { email, via: 'link' }, ip, row.user_id);
+        return new Response(
+          renderEmailVerifyPage(true, '✓ Xác nhận Gmail thành công! Bạn đã có thể đăng nhập ở chế độ Chỉ Xem.', email),
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (method === 'GET' && path === '/track') {
+        return new Response(TRACK_DASHBOARD_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (method === 'GET' && path === '/m') {
+        return new Response(MOBILE_PWA_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (method === 'GET' && path === '/m/manifest.json') {
+        return new Response(MOBILE_MANIFEST_JSON, {
+          status: 200,
+          headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' },
+        });
+      }
+      if (method === 'GET' && path === '/m/sw.js') {
+        return new Response(MOBILE_SW_JS, {
+          status: 200,
+          headers: { 'Content-Type': 'application/javascript; charset=utf-8' },
+        });
+      }
+      if (method === 'GET' && path === '/m/jsqr.js') {
+        return new Response(JSQR_INLINE_JS, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=604800',
+          },
+        });
+      }
+      const scanPageMatch = path.match(/^\/s\/(.+)$/);
+      if (method === 'GET' && scanPageMatch) {
+        const tok = decodeURIComponent(scanPageMatch[1]).trim();
+        const html = MOBILE_PWA_HTML.replace('"__PREFILL_TOKEN__"', JSON.stringify(tok));
+        return new Response(html, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+
+      const wfRes = await handleWorkflowApi(request, env, url);
+      if (wfRes) return wfRes;
 
       // 2. Health check
       if (method === 'GET' && path === '/api/v1/health') {
@@ -1170,8 +1556,8 @@ export default {
         const fullName = (body?.full_name || '').trim();
         const phone = (body?.phone || '').trim();
         const password = body?.password || '';
-        if (accountId.length < 3 || /\s/.test(accountId)) {
-          return errorResponse('ID tài khoản phải >= 3 ký tự và không chứa khoảng trắng', 400);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(accountId)) {
+          return errorResponse('Vui lòng nhập địa chỉ Gmail / Email hợp lệ để đăng ký và nhận xác nhận.', 400);
         }
         if (fullName.length < 2) {
           return errorResponse('Họ và tên phải có ít nhất 2 ký tự', 400);
@@ -1180,30 +1566,176 @@ export default {
           return errorResponse('Mật khẩu phải có ít nhất 4 ký tự', 400);
         }
 
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
         const dup = await env.DB.prepare(`SELECT id FROM users WHERE lower(email) = ?`)
           .bind(accountId)
           .first<{ id: number }>();
         if (dup) {
-          return errorResponse('Tài khoản ID này đã tồn tại', 409);
+          return errorResponse('Gmail / Tài khoản này đã tồn tại trên hệ thống', 409);
         }
 
-        const roleRow = await env.DB.prepare(`SELECT id FROM roles WHERE code = 'technician' LIMIT 1`)
+        const roleRow = await env.DB.prepare(`SELECT id FROM roles WHERE code = 'viewer' LIMIT 1`)
           .first<{ id: number }>();
-        const roleId = roleRow?.id ?? 3;
+        const roleId = roleRow?.id ?? 4;
         const passHash = await hashPassword(password);
         const ts = nowIso();
         const res = await env.DB.prepare(
-          `INSERT INTO users (email, full_name, phone, password_hash, role_id, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+          `INSERT INTO users (email, full_name, phone, password_hash, role_id, status, email_verified, email_verified_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', 0, '', ?, ?)`,
         )
           .bind(accountId, fullName, phone, passHash, roleId, ts, ts)
           .run();
         const newId = Number(res.meta.last_row_id);
-        await logAudit(env.DB, 'auth.register', 'user', String(newId), { account_id: accountId }, ip, newId);
+
+        const rawToken = generateEmailVerifyToken();
+        const tokenHash = await sha256Hex(rawToken);
+        const otpCode = generateEmailOtpCode();
+        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+        await env.DB.prepare(
+          `INSERT INTO email_verifications (user_id, email, token_hash, otp_code, expires_at, used_at, created_at)
+           VALUES (?, ?, ?, ?, ?, '', ?)`,
+        )
+          .bind(newId, accountId, tokenHash, otpCode, expiresAt, ts)
+          .run();
+
+        const verifyUrl = `${url.origin}/verify-email?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(accountId)}`;
+        const mailRes = await sendVerificationEmail(env, {
+          to: accountId,
+          fullName,
+          verifyUrl,
+          otpCode,
+        });
+
+        await logAudit(
+          env.DB,
+          'auth.register',
+          'user',
+          String(newId),
+          { account_id: accountId, role: 'viewer', mail_sent: mailRes.delivered, mail_provider: mailRes.provider },
+          ip,
+          newId,
+        );
         return jsonResponse(
-          { ok: true, id: newId, account_id: accountId, full_name: fullName, status: 'active' },
+          {
+            ok: true,
+            id: newId,
+            account_id: accountId,
+            full_name: fullName,
+            role: 'viewer',
+            status: 'active',
+            email_verified: false,
+            mail_sent: mailRes.delivered,
+            mail_provider: mailRes.provider,
+            mail_notice: mailRes.delivered
+              ? `Đã gửi email xác nhận tới ${accountId}. Mở Gmail và bấm nút "Xác Nhận Gmail Ngay" trong thư là hoàn tất.`
+              : `Chưa cấu hình máy chủ gửi Gmail tự động (${mailRes.error || 'none'}). Hãy báo Admin (${SUPER_ADMIN_EMAIL}) duyệt Gmail tại trang Quản trị (/admin).`,
+          },
           201,
         );
+      }
+
+      if (method === 'POST' && path === '/api/v1/auth/verify-email') {
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
+        const body = await readJson<{ email?: string; account_id?: string; otp?: string; token?: string }>(request);
+        const email = (body?.email || body?.account_id || '').trim().toLowerCase();
+        const otp = (body?.otp || '').trim();
+        const token = (body?.token || '').trim();
+        if (!email || (!otp && !token)) {
+          return errorResponse('Thiếu Gmail hoặc mã OTP xác nhận', 400);
+        }
+        const user = await env.DB.prepare(`SELECT id, email_verified FROM users WHERE lower(email) = ? LIMIT 1`)
+          .bind(email)
+          .first<{ id: number; email_verified: number }>();
+        if (!user) return errorResponse('Không tìm thấy tài khoản Gmail này', 404);
+        if (user.email_verified === 1) {
+          return jsonResponse({ ok: true, email_verified: true, message: 'Gmail đã được xác nhận trước đó.' });
+        }
+
+        const ts = nowIso();
+        let verRow: { id: number; expires_at: string; used_at: string } | null = null;
+        if (token) {
+          const tHash = await sha256Hex(token);
+          verRow = await env.DB.prepare(
+            `SELECT id, expires_at, used_at FROM email_verifications
+             WHERE user_id = ? AND token_hash = ? ORDER BY id DESC LIMIT 1`,
+          )
+            .bind(user.id, tHash)
+            .first<{ id: number; expires_at: string; used_at: string }>();
+        } else {
+          verRow = await env.DB.prepare(
+            `SELECT id, expires_at, used_at FROM email_verifications
+             WHERE user_id = ? AND otp_code = ? AND used_at = '' ORDER BY id DESC LIMIT 1`,
+          )
+            .bind(user.id, otp)
+            .first<{ id: number; expires_at: string; used_at: string }>();
+        }
+        if (!verRow || verRow.used_at || verRow.expires_at < ts) {
+          return errorResponse('Mã OTP / link xác nhận không đúng hoặc đã hết hạn.', 400);
+        }
+        await env.DB.batch([
+          env.DB.prepare(`UPDATE users SET email_verified = 1, email_verified_at = ?, updated_at = ? WHERE id = ?`).bind(ts, ts, user.id),
+          env.DB.prepare(`UPDATE email_verifications SET used_at = ? WHERE id = ?`).bind(ts, verRow.id),
+        ]);
+        await logAudit(env.DB, 'auth.verify_email', 'user', String(user.id), { email, via: 'otp' }, ip, user.id);
+        return jsonResponse({
+          ok: true,
+          email_verified: true,
+          message: '✓ Đã xác nhận Gmail! Bạn có thể đăng nhập ở chế độ Chỉ Xem; liên hệ Admin để được cấp quyền thao tác.',
+        });
+      }
+
+      if (method === 'POST' && path === '/api/v1/auth/resend-verification') {
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
+        const body = await readJson<{ email?: string; account_id?: string }>(request);
+        const email = (body?.email || body?.account_id || '').trim().toLowerCase();
+        if (!email) return errorResponse('Thiếu địa chỉ Gmail', 400);
+        const user = await env.DB.prepare(`SELECT id, full_name, email_verified FROM users WHERE lower(email) = ? LIMIT 1`)
+          .bind(email)
+          .first<{ id: number; full_name: string; email_verified: number }>();
+        if (!user) return errorResponse('Không tìm thấy tài khoản Gmail này', 404);
+        if (user.email_verified === 1) {
+          return jsonResponse({ ok: true, already_verified: true, mail_sent: false, mail_notice: 'Gmail này đã được xác nhận.' });
+        }
+
+        const latest = await env.DB.prepare(
+          `SELECT created_at FROM email_verifications WHERE user_id = ? ORDER BY id DESC LIMIT 1`,
+        )
+          .bind(user.id)
+          .first<{ created_at: string }>();
+        if (latest && Date.now() - Date.parse(latest.created_at) < 45_000) {
+          return errorResponse('Vui lòng đợi khoảng 45 giây trước khi gửi lại email xác nhận.', 429);
+        }
+
+        const rawToken = generateEmailVerifyToken();
+        const tokenHash = await sha256Hex(rawToken);
+        const otpCode = generateEmailOtpCode();
+        const ts = nowIso();
+        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+        await env.DB.prepare(
+          `INSERT INTO email_verifications (user_id, email, token_hash, otp_code, expires_at, used_at, created_at)
+           VALUES (?, ?, ?, ?, ?, '', ?)`,
+        )
+          .bind(user.id, email, tokenHash, otpCode, expiresAt, ts)
+          .run();
+
+        const verifyUrl = `${url.origin}/verify-email?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(email)}`;
+        const mailRes = await sendVerificationEmail(env, {
+          to: email,
+          fullName: user.full_name || email,
+          verifyUrl,
+          otpCode,
+        });
+        return jsonResponse({
+          ok: true,
+          mail_sent: mailRes.delivered,
+          mail_provider: mailRes.provider,
+          mail_notice: mailRes.delivered
+            ? `Đã gửi lại email xác nhận tới ${email}. Mở Gmail và bấm link xác nhận trong thư.`
+            : `Chưa cấu hình gửi mail tự động (${mailRes.error || 'none'}). Hãy báo Admin (${SUPER_ADMIN_EMAIL}) duyệt Gmail tại /admin.`,
+        });
       }
 
       if (method === 'POST' && path === '/api/v1/auth/login') {
@@ -1224,12 +1756,12 @@ export default {
         }
 
         await ensureUserDevicesTable(env.DB);
-        if (accountId === 'admin') {
-          await ensureDefaultAdminUser(env.DB);
-        }
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
+        await ensureDefaultAdminUser(env.DB);
 
         const user = await env.DB.prepare(
-          `SELECT id, email, full_name, password_hash, role_id, status
+          `SELECT id, email, full_name, password_hash, role_id, status, email_verified
            FROM users WHERE lower(email) = ? LIMIT 1`,
         )
           .bind(accountId)
@@ -1240,6 +1772,7 @@ export default {
             password_hash: string;
             role_id: number;
             status: string;
+            email_verified: number;
           }>();
 
         if (!user || !(await verifyPassword(password, user.password_hash))) {
@@ -1250,6 +1783,16 @@ export default {
         }
 
         const rbac = await getLicensePermissions(env.DB, user.id);
+        if (user.email_verified !== 1 && rbac.role !== 'super_admin') {
+          return jsonResponse(
+            {
+              ok: false,
+              code: 'email_not_verified',
+              error: `Gmail ${user.email} chưa được xác nhận. Vui lòng mở hộp thư Gmail bấm link xác nhận hoặc xác nhận OTP tại /register (hoặc nhờ Admin duyệt).`,
+            },
+            403,
+          );
+        }
         if (!rbac.permissions.includes('app.use')) {
           return errorResponse('Tài khoản không có quyền sử dụng phần mềm (app.use)', 403);
         }
@@ -1284,6 +1827,17 @@ export default {
         const proof = await signLicensePayload(proofPayload, env.LICENSE_SIGNING_SECRET);
         await logAudit(env.DB, 'auth.login', 'user', String(user.id), { account_id: user.email, hwid, mName, appVer }, ip, user.id);
 
+        const stageAccess = await getUserStagePermissions(
+          env.DB,
+          user.id,
+          rbac.role || '',
+          rbac.permissions,
+        );
+        const access = computeUserAccess(
+          rbac.role || '',
+          rbac.permissions,
+          stageAccess.allowed_stages,
+        );
         return jsonResponse({
           ok: true,
           valid: true,
@@ -1294,6 +1848,9 @@ export default {
           plan: rbac.role || 'account',
           role: rbac.role,
           permissions: rbac.permissions,
+          allowed_stages: stageAccess.allowed_stages,
+          can_resolve_issue: stageAccess.can_resolve_issue,
+          access,
           proof,
         });
       }
@@ -1328,6 +1885,8 @@ export default {
         }
 
         await ensureUserDevicesTable(env.DB);
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
         const user = await env.DB.prepare(
           `SELECT id, email, full_name, status FROM users WHERE lower(email) = ? LIMIT 1`,
         )
@@ -1370,6 +1929,17 @@ export default {
           env.LICENSE_SIGNING_SECRET,
         );
 
+        const stageAccess = await getUserStagePermissions(
+          env.DB,
+          user.id,
+          rbac.role || '',
+          rbac.permissions,
+        );
+        const access = computeUserAccess(
+          rbac.role || '',
+          rbac.permissions,
+          stageAccess.allowed_stages,
+        );
         return jsonResponse({
           ok: true,
           valid: true,
@@ -1379,6 +1949,9 @@ export default {
           plan: rbac.role || 'account',
           role: rbac.role,
           permissions: rbac.permissions,
+          allowed_stages: stageAccess.allowed_stages,
+          can_resolve_issue: stageAccess.can_resolve_issue,
+          access,
           proof: nextProof,
         });
       }
@@ -1408,7 +1981,14 @@ export default {
       // 4b. Public Web Order Submission (no login wall; optionally attributes logged-in actor)
       if (method === 'POST' && path === '/api/v1/public/orders') {
         await ensureOrdersTables(env.DB);
+        await ensureWorkflowTables(env.DB);
         const actor = await verifyOrderActor(request, env);
+        if (actor && !actor.canCreateOrders) {
+          return errorResponse(
+            `Tài khoản đang ở chế độ Chỉ Xem (${actor.roleCode}). Chỉ Quản trị viên (${SUPER_ADMIN_EMAIL}) mới có thể cấp quyền thao tác.`,
+            403,
+          );
+        }
         const body = await readJson<OrderPayloadInput>(request);
 
         const customerName = (body?.customer_name || '').trim();
@@ -1509,6 +2089,13 @@ export default {
           ip,
           actor?.userId ?? null,
         );
+        await emitSyncEvent(
+          env.DB,
+          newId,
+          'order.created',
+          `Đơn mới ${orderCode} từ Web (${customerName})`,
+          actor?.accountId ?? 'web-guest',
+        );
         return jsonResponse({ ok: true, order: created }, 201);
       }
 
@@ -1519,12 +2106,16 @@ export default {
           return errorResponse('Unauthorized: Vui lòng đăng nhập tài khoản hợp lệ', 401);
         }
         await ensureOrdersTables(env.DB);
+        await ensureWorkflowTables(env.DB);
 
         if (method === 'GET' && path === '/api/v1/orders') {
           const q = (url.searchParams.get('q') || '').trim().toLowerCase();
           const stFilter = (url.searchParams.get('status') || '').trim();
-          const ordersRes = await env.DB.prepare(`SELECT * FROM orders ORDER BY id DESC LIMIT 200`).all<OrderRow>();
-          const itemsRes = await env.DB.prepare(`SELECT * FROM order_items ORDER BY order_id DESC, stt ASC, id ASC`).all<OrderItemRow>();
+          const [ordersRes, itemsRes, latestSeq] = await Promise.all([
+            env.DB.prepare(`SELECT * FROM orders ORDER BY id DESC LIMIT 200`).all<OrderRow>(),
+            env.DB.prepare(`SELECT * FROM order_items ORDER BY order_id DESC, stt ASC, id ASC`).all<OrderItemRow>(),
+            getLatestSyncSeq(env.DB),
+          ]);
           const itemMap = new Map<number, OrderItemRow[]>();
           for (const it of itemsRes.results ?? []) {
             const arr = itemMap.get(it.order_id) ?? [];
@@ -1543,10 +2134,16 @@ export default {
               );
             })
             .map((o) => ({ ...o, items: itemMap.get(o.id) ?? [] }));
-          return jsonResponse({ ok: true, orders });
+          return jsonResponse({ ok: true, latest_seq: latestSeq, orders });
         }
 
         if (method === 'POST' && path === '/api/v1/orders') {
+          if (!actor.canCreateOrders) {
+            return errorResponse(
+              `Tài khoản đang ở chế độ Chỉ Xem (${actor.roleCode}). Chỉ Quản trị viên (${SUPER_ADMIN_EMAIL}) mới có thể cấp quyền tạo đơn hàng.`,
+              403,
+            );
+          }
           const body = await readJson<OrderPayloadInput>(request);
 
           const orderCode = (body?.order_code || '').trim();
@@ -1620,21 +2217,45 @@ export default {
             ip,
             actor.userId,
           );
+          await emitSyncEvent(
+            env.DB,
+            newId,
+            'order.created',
+            `Tạo mới đơn ${orderCode} (${customerName})`,
+            actor.accountId,
+          );
           return jsonResponse({ ok: true, order: created }, 201);
         }
 
         const ordStatusMatch = path.match(/^\/api\/v1\/orders\/(\d+)\/status$/);
         if (ordStatusMatch && method === 'PATCH') {
+          if (!actor.canManageOrders) {
+            return errorResponse(
+              'Tài khoản chưa được cấp quyền đổi trạng thái đơn hàng (liên hệ Quản trị viên).',
+              403,
+            );
+          }
           const id = Number(ordStatusMatch[1]);
           const body = await readJson<{ status?: string }>(request);
           const status = body?.status || '';
           if (!['new', 'in_production', 'completed', 'cancelled'].includes(status)) {
             return errorResponse('Trạng thái đơn hàng không hợp lệ', 400);
           }
+          const ordRow = await env.DB.prepare(`SELECT order_code FROM orders WHERE id = ?`)
+            .bind(id)
+            .first<{ order_code: string }>();
+          const ordCode = ordRow?.order_code || `#${id}`;
           await env.DB.prepare(`UPDATE orders SET status = ?, updated_at = ? WHERE id = ?`)
             .bind(status, nowIso(), id)
             .run();
           await logAudit(env.DB, 'order.status', 'order', String(id), { status }, ip, actor.userId);
+          await emitSyncEvent(
+            env.DB,
+            id,
+            'order.status',
+            `Đơn ${ordCode}: đổi trạng thái -> ${status}`,
+            actor.accountId,
+          );
           return jsonResponse({ ok: true });
         }
 
@@ -1649,6 +2270,18 @@ export default {
           if (method === 'PUT') {
             const existing = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(id).first<OrderRow>();
             if (!existing) return errorResponse('Không tìm thấy đơn hàng', 404);
+
+            const isOwnNewOrder =
+              actor.canCreateOrders &&
+              actor.userId !== null &&
+              existing.created_by_user_id === actor.userId &&
+              existing.status === 'new';
+            if (!actor.canManageOrders && !(actor.canCreateOrders && actor.roleCode === 'technician') && !isOwnNewOrder) {
+              return errorResponse(
+                `Tài khoản đang ở chế độ Chỉ Xem hoặc chưa được cấp quyền sửa đơn. Liên hệ Admin (${SUPER_ADMIN_EMAIL}) để cấp quyền.`,
+                403,
+              );
+            }
 
             const body = await readJson<OrderPayloadInput>(request);
 
@@ -1720,21 +2353,55 @@ export default {
               ip,
               actor.userId,
             );
+            await emitSyncEvent(
+              env.DB,
+              id,
+              'order.updated',
+              `Cập nhật thông tin đơn ${orderCode} (${customerName})`,
+              actor.accountId,
+            );
             return jsonResponse({ ok: true, order: updated });
           }
           if (method === 'DELETE') {
+            if (!actor.canManageOrders) {
+              return errorResponse(
+                'Tài khoản chưa được cấp quyền xóa đơn hàng (liên hệ Quản trị viên).',
+                403,
+              );
+            }
+            const ordRow = await env.DB.prepare(`SELECT order_code FROM orders WHERE id = ?`)
+              .bind(id)
+              .first<{ order_code: string }>();
+            const ordCode = ordRow?.order_code || `#${id}`;
             await env.DB.prepare(`DELETE FROM orders WHERE id = ?`).bind(id).run();
             await logAudit(env.DB, 'order.delete', 'order', String(id), {}, ip, actor.userId);
+            await emitSyncEvent(
+              env.DB,
+              id,
+              'order.deleted',
+              `Đã xóa đơn ${ordCode}`,
+              actor.accountId,
+            );
             return jsonResponse({ ok: true });
           }
         }
         return errorResponse('Orders route not found', 404);
       }
 
-      // 5. Admin Routes (require X-Admin-Key)
+      // 5. Admin Routes (Account super_admin / admin.access OR X-Admin-Key)
       if (path.startsWith('/api/v1/admin/')) {
-        if (!(await verifyAdmin(request, env))) {
-          return errorResponse('Unauthorized: sai hoặc thiếu X-Admin-Key', 401);
+        await ensureWorkflowTables(env.DB);
+        await ensureDefaultAdminUser(env.DB);
+        const adminActor = await resolveAdminActor(request, env);
+        if (!adminActor) {
+          return errorResponse(
+            'Unauthorized: cần tài khoản Quản trị (super_admin / production_manager) hoặc X-Admin-Key hợp lệ',
+            401,
+          );
+        }
+
+        if (method === 'GET' && path === '/api/v1/admin/me') {
+          return jsonResponse({ ok: true, admin: adminActor });
         }
 
         // Licenses
@@ -1902,6 +2569,13 @@ export default {
         const rolePermMatch = path.match(/^\/api\/v1\/admin\/roles\/(\d+)\/permissions$/);
         if (rolePermMatch && method === 'PUT') {
           const roleId = Number(rolePermMatch[1]);
+          const targetRole = await env.DB.prepare(`SELECT code FROM roles WHERE id = ?`)
+            .bind(roleId)
+            .first<{ code: string }>();
+          if (!targetRole) return errorResponse('Không tìm thấy vai trò', 404);
+          if (!adminActor.isSuperAdmin && targetRole.code === 'super_admin') {
+            return errorResponse('Chỉ Super Admin mới được chỉnh sửa quyền của vai trò Super Admin', 403);
+          }
           const body = await readJson<{ permissions?: string[] }>(request);
           const wanted = Array.isArray(body?.permissions) ? body.permissions : [];
 
@@ -1933,7 +2607,9 @@ export default {
         // Users
         if (method === 'GET' && path === '/api/v1/admin/users') {
           const usersRes = await env.DB.prepare(
-            `SELECT u.id, u.email, u.full_name, u.phone, u.role_id, r.code AS role_code, r.name AS role_name, u.status, u.created_at, u.updated_at
+            `SELECT u.id, u.email, u.full_name, u.phone, u.role_id, r.code AS role_code, r.name AS role_name,
+                    u.status, COALESCE(u.email_verified, 1) AS email_verified, COALESCE(u.email_verified_at, '') AS email_verified_at,
+                    u.created_at, u.updated_at
              FROM users u JOIN roles r ON r.id = u.role_id
              ORDER BY u.id DESC`,
           ).all();
@@ -1952,7 +2628,14 @@ export default {
           const email = (body?.account_id || body?.email || '').trim().toLowerCase();
           const fullName = (body?.full_name || '').trim();
           const password = body?.password || '';
-          const roleId = Number(body?.role_id || 3);
+          const roleId = Number(body?.role_id || 4);
+          const roleRow = await env.DB.prepare(`SELECT code FROM roles WHERE id = ?`)
+            .bind(roleId)
+            .first<{ code: string }>();
+          if (!roleRow) return errorResponse('Vai trò không tồn tại', 400);
+          if (!adminActor.isSuperAdmin && roleRow.code === 'super_admin') {
+            return errorResponse('Chỉ Super Admin mới được tạo tài khoản vai trò Super Admin', 403);
+          }
           if (email.length < 3 || /\s/.test(email) || !fullName || password.length < 4) {
             return errorResponse('Cần ID/Email (>=3 ký tự, không dấu cách), họ tên và mật khẩu >= 4 ký tự', 400);
           }
@@ -1966,26 +2649,53 @@ export default {
           const passHash = await hashPassword(password);
           const ts = nowIso();
           const res = await env.DB.prepare(
-            `INSERT INTO users (email, full_name, phone, password_hash, role_id, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+            `INSERT INTO users (email, full_name, phone, password_hash, role_id, status, email_verified, email_verified_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?, ?)`,
           )
-            .bind(email, fullName, (body?.phone || '').trim(), passHash, roleId, ts, ts)
+            .bind(email, fullName, (body?.phone || '').trim(), passHash, roleId, ts, ts, ts)
             .run();
           const newId = Number(res.meta.last_row_id);
-          await logAudit(env.DB, 'user.create', 'user', String(newId), { email, roleId }, ip);
+          await logAudit(env.DB, 'user.create', 'user', String(newId), { email, roleId }, ip, adminActor.userId);
           return jsonResponse({ ok: true, id: newId }, 201);
+        }
+
+        const verifyUserEmailMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)\/verify-email$/);
+        if (verifyUserEmailMatch && method === 'POST') {
+          const id = Number(verifyUserEmailMatch[1]);
+          const ts = nowIso();
+          await env.DB.prepare(
+            `UPDATE users SET email_verified = 1, email_verified_at = ?, updated_at = ? WHERE id = ?`,
+          )
+            .bind(ts, ts, id)
+            .run();
+          await logAudit(env.DB, 'user.verify_email_admin', 'user', String(id), {}, ip, adminActor.userId);
+          return jsonResponse({ ok: true });
         }
 
         const userIdMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)$/);
         if (userIdMatch && method === 'PATCH') {
           const id = Number(userIdMatch[1]);
-          const existing = await env.DB.prepare(`SELECT id, role_id, status, password_hash FROM users WHERE id = ?`)
+          const existing = await env.DB.prepare(
+            `SELECT u.id, u.role_id, u.status, u.password_hash, r.code AS role_code
+             FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?`,
+          )
             .bind(id)
-            .first<{ id: number; role_id: number; status: string; password_hash: string }>();
+            .first<{ id: number; role_id: number; status: string; password_hash: string; role_code: string }>();
           if (!existing) return errorResponse('User not found', 404);
+          if (!adminActor.isSuperAdmin && existing.role_code === 'super_admin') {
+            return errorResponse('Chỉ Super Admin mới được chỉnh sửa tài khoản Super Admin', 403);
+          }
 
           const body = await readJson<{ role_id?: number; status?: string; password?: string }>(request);
           const nextRole = body?.role_id ? Number(body.role_id) : existing.role_id;
+          if (body?.role_id && !adminActor.isSuperAdmin) {
+            const targetRole = await env.DB.prepare(`SELECT code FROM roles WHERE id = ?`)
+              .bind(nextRole)
+              .first<{ code: string }>();
+            if (targetRole?.code === 'super_admin') {
+              return errorResponse('Chỉ Super Admin mới được gán vai trò Super Admin', 403);
+            }
+          }
           const nextStatus =
             body?.status && ['active', 'suspended', 'disabled'].includes(body.status)
               ? body.status
@@ -2009,8 +2719,17 @@ export default {
 
         if (userIdMatch && method === 'DELETE') {
           const id = Number(userIdMatch[1]);
+          const existing = await env.DB.prepare(
+            `SELECT u.id, r.code AS role_code FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?`,
+          )
+            .bind(id)
+            .first<{ id: number; role_code: string }>();
+          if (!existing) return errorResponse('User not found', 404);
+          if (!adminActor.isSuperAdmin && existing.role_code === 'super_admin') {
+            return errorResponse('Chỉ Super Admin mới được xóa tài khoản Super Admin', 403);
+          }
           await env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(id).run();
-          await logAudit(env.DB, 'user.delete', 'user', String(id), {}, ip);
+          await logAudit(env.DB, 'user.delete', 'user', String(id), {}, ip, adminActor.userId);
           return jsonResponse({ ok: true });
         }
 

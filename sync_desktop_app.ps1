@@ -1,3 +1,5 @@
+param([switch]$CleanAfterSync)
+
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location (Join-Path $root 'rust')
@@ -29,3 +31,7 @@ Get-Process -Name 'ChinHuei_Door_Studio' -ErrorAction SilentlyContinue | ForEach
 Copy-Item -Force $built $installed
 
 Write-Output "Synced ChinHuei_Door_Studio.exe to $dist and $installed"
+
+if ($CleanAfterSync) {
+    & (Join-Path $root 'cleanup_workspace.ps1')
+}

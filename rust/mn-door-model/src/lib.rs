@@ -6,14 +6,14 @@
 use mn_formula_rs::port::{
     build_mn_layer_name_str, compute_arc_geometry_typed, eval_formula_map, fmt_job_depth_num,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLED_LIBRARY_JSON: &[u8] =
-    include_bytes!("../../../reference/original/mn_door/data/config/door_library.json");
+    include_bytes!("../assets/door_library.json");
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -54,6 +54,62 @@ pub struct DoorTemplate {
     pub extra: Map<String, Value>,
 }
 
+pub const DEFAULT_FRAME_WIDTH: f64 = 27.0;
+pub const DEFAULT_TECH_GAP: f64 = 7.0;
+pub const DEFAULT_FLOOR_GAP: f64 = 10.0;
+pub const DEFAULT_HINGE_GAP: f64 = 4.0;
+pub const DEFAULT_LOCK_GAP: f64 = 4.0;
+pub const DEFAULT_GAP: f64 = 4.0;
+
+fn de_f64_with<'de, D: Deserializer<'de>>(deserializer: D, def: f64) -> Result<f64, D::Error> {
+    let opt = Option::<f64>::deserialize(deserializer)?;
+    Ok(match opt {
+        Some(v) if v.is_finite() => v,
+        _ => def,
+    })
+}
+fn de_f64_frame_width<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_FRAME_WIDTH)
+}
+fn de_f64_gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_GAP)
+}
+fn de_f64_tech_gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_TECH_GAP)
+}
+fn de_f64_floor_gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_FLOOR_GAP)
+}
+fn de_f64_hinge_gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_HINGE_GAP)
+}
+fn de_f64_lock_gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    de_f64_with(d, DEFAULT_LOCK_GAP)
+}
+
+fn sanitize_non_neg(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// SSOT Chin Huei factory opening -> leaf deductions:
+/// `deduct_w = 2 * (frame_thick + tech_gap) + hinge_gap + lock_gap`
+/// `deduct_h = frame_thick + tech_gap + floor_gap`
+/// Value = 0 Rule: any parameter set to `0.0` contributes `0.0` (disabled).
+pub fn chin_huei_opening_deductions(
+    frame_thick: f64,
+    tech_gap: f64,
+    floor_gap: f64,
+    hinge_gap: f64,
+    lock_gap: f64,
+) -> (f64, f64) {
+    let dk = sanitize_non_neg(frame_thick);
+    let tg = sanitize_non_neg(tech_gap);
+    let fg = sanitize_non_neg(floor_gap);
+    let hg = sanitize_non_neg(hinge_gap);
+    let lg = sanitize_non_neg(lock_gap);
+    (round1(2.0 * (dk + tg) + hg + lg), round1(dk + tg + fg))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoorParams {
@@ -65,14 +121,22 @@ pub struct DoorParams {
     pub thickness: f64,
     #[serde(default = "default_frame_depth")]
     pub frame_depth: f64,
-    #[serde(default = "default_frame_width")]
+    #[serde(default = "default_frame_width", deserialize_with = "de_f64_frame_width")]
     pub frame_width: f64,
     #[serde(default = "default_casing_width")]
     pub casing_width: f64,
     #[serde(default = "default_rebate_depth")]
     pub rebate_depth: f64,
-    #[serde(default = "default_gap")]
+    #[serde(default = "default_gap", deserialize_with = "de_f64_gap")]
     pub gap: f64,
+    #[serde(default = "default_tech_gap", deserialize_with = "de_f64_tech_gap")]
+    pub tech_gap: f64,
+    #[serde(default = "default_floor_gap", deserialize_with = "de_f64_floor_gap")]
+    pub floor_gap: f64,
+    #[serde(default = "default_hinge_gap", deserialize_with = "de_f64_hinge_gap")]
+    pub hinge_gap: f64,
+    #[serde(default = "default_lock_gap", deserialize_with = "de_f64_lock_gap")]
+    pub lock_gap: f64,
     #[serde(default = "default_door_type")]
     pub door_type: String,
     #[serde(default = "default_grain_dir")]
@@ -98,7 +162,7 @@ fn default_frame_depth() -> f64 {
     100.0
 }
 fn default_frame_width() -> f64 {
-    42.0
+    DEFAULT_FRAME_WIDTH
 }
 fn default_casing_width() -> f64 {
     60.0
@@ -107,7 +171,19 @@ fn default_rebate_depth() -> f64 {
     15.0
 }
 fn default_gap() -> f64 {
-    3.0
+    DEFAULT_GAP
+}
+fn default_tech_gap() -> f64 {
+    DEFAULT_TECH_GAP
+}
+fn default_floor_gap() -> f64 {
+    DEFAULT_FLOOR_GAP
+}
+fn default_hinge_gap() -> f64 {
+    DEFAULT_HINGE_GAP
+}
+fn default_lock_gap() -> f64 {
+    DEFAULT_LOCK_GAP
 }
 fn default_door_type() -> String {
     "composite_phang".into()
@@ -127,6 +203,10 @@ impl Default for DoorParams {
             casing_width: default_casing_width(),
             rebate_depth: default_rebate_depth(),
             gap: default_gap(),
+            tech_gap: default_tech_gap(),
+            floor_gap: default_floor_gap(),
+            hinge_gap: default_hinge_gap(),
+            lock_gap: default_lock_gap(),
             door_type: default_door_type(),
             grain_dir: default_grain_dir(),
             note: String::new(),
@@ -137,6 +217,24 @@ impl Default for DoorParams {
 }
 
 impl DoorParams {
+    pub fn opening_deductions(&self) -> (f64, f64) {
+        chin_huei_opening_deductions(
+            self.frame_width,
+            self.tech_gap,
+            self.floor_gap,
+            self.hinge_gap,
+            self.lock_gap,
+        )
+    }
+
+    pub fn opening_dims(&self) -> (f64, f64) {
+        let (dw, dh) = self.opening_deductions();
+        (
+            round1(sanitize_non_neg(self.width) + dw),
+            round1(sanitize_non_neg(self.height) + dh),
+        )
+    }
+
     /// Value = 0 Rule: explicit false, "0", or 0.0 disables the lock edge marker.
     pub fn mark_lock_edge_disabled(&self) -> bool {
         match &self.mark_lock_edge {
@@ -576,6 +674,10 @@ pub fn build_variables_map(tpl: &DoorTemplate) -> HashMap<String, f64> {
     map.insert("nc".into(), tpl.params.casing_width);
     map.insert("hc".into(), tpl.params.rebate_depth);
     map.insert("kh".into(), tpl.params.gap);
+    map.insert("hb".into(), tpl.params.tech_gap);
+    map.insert("hn".into(), tpl.params.floor_gap);
+    map.insert("hl".into(), tpl.params.hinge_gap);
+    map.insert("hk".into(), tpl.params.lock_gap);
     for v in &tpl.variables {
         let sym = v.symbol.trim().to_ascii_lowercase();
         if !sym.is_empty()
@@ -807,14 +909,45 @@ mod tests {
         let json = r#"{
             "width": 906, "height": 2150, "thickness": 42,
             "frameDepth": 0, "frameWidth": 0, "casingWidth": 0,
-            "rebateDepth": 0, "gap": 0, "markLockEdge": 0
+            "rebateDepth": 0, "gap": 0,
+            "techGap": 0, "floorGap": 0, "hingeGap": 0, "lockGap": 0,
+            "markLockEdge": 0
         }"#;
         let p: DoorParams = serde_json::from_str(json).expect("parse params");
         assert_eq!(p.frame_depth, 0.0);
+        assert_eq!(p.frame_width, 0.0);
         assert_eq!(p.casing_width, 0.0);
         assert_eq!(p.rebate_depth, 0.0);
         assert_eq!(p.gap, 0.0);
+        assert_eq!(p.tech_gap, 0.0);
+        assert_eq!(p.floor_gap, 0.0);
+        assert_eq!(p.hinge_gap, 0.0);
+        assert_eq!(p.lock_gap, 0.0);
+        assert_eq!(p.opening_deductions(), (0.0, 0.0));
+        assert_eq!(p.opening_dims(), (906.0, 2150.0));
         assert!(p.mark_lock_edge_disabled());
+    }
+
+    #[test]
+    fn chin_huei_ssot_opening_deductions_and_legacy_json_compat() {
+        let mut p = DoorParams::default();
+        assert_eq!(p.opening_deductions(), (76.0, 44.0));
+        p.width = 834.0;
+        p.height = 2166.0;
+        assert_eq!(p.opening_dims(), (910.0, 2210.0));
+        p.width = 830.0;
+        p.height = 2150.0;
+        assert_eq!(p.opening_dims(), (906.0, 2194.0));
+
+        // Legacy template JSON omitting the 4 new gap fields still parses with Chin Huei gap defaults.
+        let legacy = r#"{"width":826,"height":2153,"frameWidth":42,"gap":3}"#;
+        let parsed: DoorParams = serde_json::from_str(legacy).expect("parse legacy params");
+        assert_eq!(parsed.frame_width, 42.0);
+        assert_eq!(parsed.gap, 3.0);
+        assert_eq!(parsed.tech_gap, DEFAULT_TECH_GAP);
+        assert_eq!(parsed.floor_gap, DEFAULT_FLOOR_GAP);
+        assert_eq!(parsed.hinge_gap, DEFAULT_HINGE_GAP);
+        assert_eq!(parsed.lock_gap, DEFAULT_LOCK_GAP);
     }
 
     #[test]

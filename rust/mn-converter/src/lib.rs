@@ -2235,7 +2235,7 @@ fn build_template_from_cad_cluster(
             frame_width: frame_w,
             casing_width: 60.0,
             rebate_depth: 15.0,
-            gap: 3.0,
+            gap: mn_door_model::DEFAULT_GAP,
             door_type,
             grain_dir: "doc".into(),
             note: format!(
@@ -2244,6 +2244,7 @@ fn build_template_from_cad_cluster(
             ),
             mark_lock_edge: None,
             extra: Map::new(),
+            ..Default::default()
         },
         variables: Vec::new(),
         jobs: jobs_cfg,

@@ -9,18 +9,23 @@ use crate::fonts::{
     COLOR_PRIMARY_DARK, COLOR_PRIMARY_SOFT, COLOR_SELECTED, bold_font, bold_text,
     draw_del_x_button, mn_danger_button, mn_primary_button, mn_secondary_button,
 };
+use crate::qr_label_print::{QrLabelSize, open_qr_labels_in_browser_with_size};
 use crate::state::StudioState;
+use crate::ui_layout::{
+    NEST_BOTTOM_MAX_H, NEST_BOTTOM_MIN_H, NEST_LEFT_MAX_W, NEST_LEFT_MIN_W, NEST_RIGHT_MAX_W,
+    NEST_RIGHT_MIN_W, UiLayoutManager, with_locked_panel_rect,
+};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2,
 };
 use mn_door_model::round1;
 use mn_gcode_engine::{
     CncProfile, DoorQueueItem, LayerJobOverride, MARK_SQUARE_LAYER_KEY, NestingRunConfig,
-    OUTER_CUT_LAYER_KEY, OpKind, SheetSide, SheetToolpathPlan, assign_sheet_stt_orders,
-    build_nesting_job, build_sheet_toolpath_for_side, collect_template_layer_summaries,
-    emit_sheet_filename, emit_sheet_gcode, format_canonical_mn_layer_name, is_lamello_tool,
-    mark_square_cad_points, parse_layer_spec, resolve_depth_expression,
-    resolve_layer_for_profile, sheet_has_bottom_side,
+    OUTER_CUT_LAYER_KEY, OpKind, SheetSide, SheetToolpathPlan, UnitQrLabel,
+    assign_sheet_stt_orders, build_nesting_job, build_sheet_toolpath_for_side,
+    collect_template_layer_summaries, emit_sheet_filename, emit_sheet_gcode,
+    format_canonical_mn_layer_name, is_lamello_tool, mark_square_cad_points, parse_layer_spec,
+    resolve_depth_expression, resolve_layer_for_profile, sheet_has_bottom_side,
 };
 use mn_nesting_engine::run_nesting_job;
 use mn_nesting_engine::types::{
@@ -68,7 +73,7 @@ pub struct NestingGcodeState {
     pub layer_jobs: Vec<LayerJobOverride>,
     layer_job_counts: HashMap<String, usize>,
     collapsed_tool_groups: HashSet<String>,
-    bottom_jobs_collapsed: bool,
+    pub bottom_jobs_collapsed: bool,
     next_queue_seq: usize,
 
     pub sub_tab: NestingSubTab,
@@ -659,14 +664,69 @@ impl NestingGcodeState {
         material: &str,
         qty: usize,
     ) {
+        self.add_template_to_queue_with_qr(studio, tpl, material, qty, None, String::new(), Vec::new());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_template_to_queue_with_qr(
+        &mut self,
+        studio: &mut StudioState,
+        tpl: &mn_door_model::DoorTemplate,
+        material: &str,
+        qty: usize,
+        order_id: Option<i64>,
+        order_code: String,
+        unit_labels: Vec<UnitQrLabel>,
+    ) {
         let mut resolved = tpl.clone();
         mn_door_model::apply_formulas_to_template(&mut resolved);
         let id = format!("door_{}", self.next_queue_seq);
         self.next_queue_seq += 1;
-        let item = DoorQueueItem::from_template(id, &resolved, material.to_string(), qty.max(1));
+        let mut item =
+            DoorQueueItem::from_template(id, &resolved, material.to_string(), qty.max(1));
+        item.order_id = order_id;
+        item.order_code = order_code;
+        item.unit_labels = unit_labels;
         self.queue.push(item);
         self.plan_dirty = true;
         self.sync_layer_jobs(studio);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_order_door_in_queue(
+        &mut self,
+        queue_id: String,
+        studio: &mut StudioState,
+        tpl: &mn_door_model::DoorTemplate,
+        material: &str,
+        qty: usize,
+        order_id: Option<i64>,
+        order_code: String,
+        unit_labels: Vec<UnitQrLabel>,
+    ) {
+        let mut resolved = tpl.clone();
+        mn_door_model::apply_formulas_to_template(&mut resolved);
+        let mut item =
+            DoorQueueItem::from_template(queue_id.clone(), &resolved, material.to_string(), qty.max(1));
+        item.order_id = order_id;
+        item.order_code = order_code;
+        item.unit_labels = unit_labels;
+        if let Some(pos) = self.queue.iter().position(|q| q.id == queue_id) {
+            self.queue[pos] = item;
+        } else {
+            self.queue.push(item);
+        }
+        self.plan_dirty = true;
+        self.sync_layer_jobs(studio);
+    }
+
+    pub fn remove_queue_item_by_id(&mut self, queue_id: &str, studio: &mut StudioState) {
+        let before = self.queue.len();
+        self.queue.retain(|q| q.id != queue_id);
+        if self.queue.len() != before {
+            self.plan_dirty = true;
+            self.sync_layer_jobs(studio);
+        }
     }
 
     pub fn add_door_from_studio(&mut self, studio: &mut StudioState) {
@@ -759,11 +819,12 @@ fn draw_left_queue_panel(
 
     let inner_w = (pane_w - 20.0).max(160.0);
     let sp_y = ui.spacing().item_spacing.y;
+    let has_qr = ng.queue.iter().any(|q| !q.unit_labels.is_empty());
     let footer_h = if ng.running {
         (154.0 + sp_y * 4.0).max(170.0)
     } else {
         (122.0 + sp_y * 3.0).max(138.0)
-    };
+    } + if has_qr { 34.0 } else { 0.0 };
     let scroll_h = (ui.available_height() - footer_h).max(120.0);
 
     ui.allocate_ui_with_layout(
@@ -796,6 +857,7 @@ fn draw_left_queue_panel(
                                 return;
                             }
 
+                            let card_inner_w = (ui.available_width() - 22.0).max(100.0);
                             let mut remove_idx: Option<usize> = None;
                             for (idx, item) in ng.queue.iter_mut().enumerate() {
                                 egui::Frame::new()
@@ -804,7 +866,8 @@ fn draw_left_queue_panel(
                                     .corner_radius(6)
                                     .inner_margin(Margin::symmetric(9, 7))
                                     .show(ui, |ui| {
-                                        ui.set_min_width((inner_w - 18.0).max(140.0));
+                                        ui.set_min_width(card_inner_w);
+                                        ui.set_max_width(card_inner_w);
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 bold_text(&item.name, 12.0).color(COLOR_INK),
@@ -937,6 +1000,83 @@ fn draw_left_queue_panel(
                 .clicked()
             {
                 ng.export_all_gcode(studio);
+            }
+
+            if has_qr {
+                ui.add_space(6.0);
+                let preferred_size = ng
+                    .active_profile()
+                    .label_settings
+                    .as_ref()
+                    .map(|ls| {
+                        let t = ls.active_template();
+                        QrLabelSize::from_template_dims(t.width, t.height)
+                    })
+                    .unwrap_or(QrLabelSize::Size80x80);
+                let mut print_size: Option<QrLabelSize> = None;
+                let half_w = ((inner_w - 6.0) * 0.5).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (sz, txt) in [
+                        (QrLabelSize::Size80x80, "🖨 Tem QR 80×80"),
+                        (QrLabelSize::Size100x100, "🖨 Tem QR 100×100"),
+                    ] {
+                        let btn = if sz == preferred_size {
+                            egui::Button::new(bold_text(txt, 11.0).color(COLOR_PRIMARY_DARK))
+                                .fill(COLOR_MINI_ACTIVE_BG)
+                                .stroke(Stroke::new(1.2, COLOR_PRIMARY))
+                                .corner_radius(CornerRadius::same(6))
+                        } else {
+                            mn_secondary_button(txt, 11.0)
+                        };
+                        if ui.add_sized([half_w, 28.0], btn).clicked() {
+                            print_size = Some(sz);
+                        }
+                    }
+                });
+                if let Some(chosen_size) = print_size {
+                    let mut sheet_by_prefix: Vec<(String, usize)> = Vec::new();
+                    if let Some(res) = ng.result.as_ref() {
+                        for lay in &res.layouts {
+                            for (si, sh) in lay.sheets.iter().enumerate() {
+                                for pl in &sh.placements {
+                                    sheet_by_prefix.push((pl.id.clone(), si + 1));
+                                    sheet_by_prefix.push((pl.entity_id.clone(), si + 1));
+                                }
+                            }
+                        }
+                    }
+                    let mut all_labels: Vec<UnitQrLabel> = Vec::new();
+                    let mut ord_code = String::new();
+                    for qi in &ng.queue {
+                        if ord_code.is_empty() && !qi.order_code.is_empty() {
+                            ord_code = qi.order_code.clone();
+                        }
+                        let matched_sheet = sheet_by_prefix
+                            .iter()
+                            .find(|(pid, _)| pid.starts_with(&qi.id))
+                            .map(|(_, s)| *s)
+                            .unwrap_or(0);
+                        for mut lbl in qi.unit_labels.clone() {
+                            if matched_sheet > 0 {
+                                lbl.sheet_no = matched_sheet;
+                            }
+                            all_labels.push(lbl);
+                        }
+                    }
+                    match open_qr_labels_in_browser_with_size(&ord_code, &all_labels, chosen_size) {
+                        Ok(p) => studio.notify(
+                            format!(
+                                "Đã mở trang in {} tem QR ({}) tại {}",
+                                all_labels.len(),
+                                chosen_size.display_text(),
+                                p.display()
+                            ),
+                            false,
+                        ),
+                        Err(err) => studio.notify(err, true),
+                    }
+                }
             }
 
             if let Some(order_lbl) = ng.active_order_summary.clone() {
@@ -3280,6 +3420,7 @@ pub fn draw_nesting_gcode_tab(
     ui: &mut egui::Ui,
     studio: &mut StudioState,
     ng: &mut NestingGcodeState,
+    ui_layout: &mut UiLayoutManager,
 ) {
     let ctx = ui.ctx().clone();
     let work_rect = ui.max_rect();
@@ -3289,7 +3430,11 @@ pub fn draw_nesting_gcode_tab(
 
     let avail_w = ctx.content_rect().width();
     let avail_h = ctx.content_rect().height();
-    let left_w = (avail_w * 0.23).clamp(260.0, 355.0);
+    let left_w = ui_layout
+        .data
+        .nesting_left_width
+        .unwrap_or_else(|| (avail_w * 0.23).clamp(260.0, 355.0))
+        .clamp(NEST_LEFT_MIN_W, NEST_LEFT_MAX_W);
 
     let side_frame = egui::Frame::new()
         .fill(COLOR_PANEL)
@@ -3300,38 +3445,50 @@ pub fn draw_nesting_gcode_tab(
         .frame(side_frame)
         .resizable(true)
         .default_size(left_w)
-        .min_size(250.0)
-        .max_size(400.0)
+        .min_size(NEST_LEFT_MIN_W)
+        .max_size(NEST_LEFT_MAX_W)
         .show(ui, |ui| {
-            draw_left_queue_panel(ui, studio, ng);
+            with_locked_panel_rect(ui, |ui| draw_left_queue_panel(ui, studio, ng));
         });
+    ui_layout.set_nesting_left_width(left_resp.response.rect.width());
 
     let mut bottom_panel_top: Option<f32> = None;
     if ng.sub_tab == NestingSubTab::Preview {
         if !ng.bottom_jobs_collapsed {
-            let bot_h = (avail_h * 0.25).clamp(165.0, 235.0);
+            let bot_h = ui_layout
+                .data
+                .nesting_bottom_height
+                .unwrap_or_else(|| (avail_h * 0.25).clamp(165.0, 235.0))
+                .clamp(NEST_BOTTOM_MIN_H, NEST_BOTTOM_MAX_H);
             let bot_resp = egui::Panel::bottom("bottom_preview_layer_jobs_pane")
                 .frame(side_frame)
                 .resizable(true)
                 .default_size(bot_h)
-                .min_size(140.0)
-                .max_size(420.0)
+                .min_size(NEST_BOTTOM_MIN_H)
+                .max_size(NEST_BOTTOM_MAX_H)
                 .show(ui, |ui| {
-                    draw_bottom_layer_jobs_panel(ui, studio, ng);
+                    with_locked_panel_rect(ui, |ui| draw_bottom_layer_jobs_panel(ui, studio, ng));
                 });
-            bottom_panel_top = Some(bot_resp.response.rect.top());
+            let bot_rect = bot_resp.response.rect;
+            ui_layout.set_nesting_bottom_height(bot_rect.height());
+            bottom_panel_top = Some(bot_rect.top());
         }
 
-        let right_w = (avail_w * 0.30).clamp(320.0, 460.0);
-        egui::Panel::right("right_preview_gcode_pane")
+        let right_w = ui_layout
+            .data
+            .nesting_right_width
+            .unwrap_or_else(|| (avail_w * 0.30).clamp(320.0, 460.0))
+            .clamp(NEST_RIGHT_MIN_W, NEST_RIGHT_MAX_W);
+        let right_resp = egui::Panel::right("right_preview_gcode_pane")
             .frame(side_frame)
             .resizable(true)
             .default_size(right_w)
-            .min_size(280.0)
-            .max_size(600.0)
+            .min_size(NEST_RIGHT_MIN_W)
+            .max_size(NEST_RIGHT_MAX_W)
             .show(ui, |ui| {
-                draw_right_gcode_panel(ui, studio, ng);
+                with_locked_panel_rect(ui, |ui| draw_right_gcode_panel(ui, studio, ng));
             });
+        ui_layout.set_nesting_right_width(right_resp.response.rect.width());
     }
 
     egui::CentralPanel::default()
@@ -3709,6 +3866,7 @@ pub fn draw_nesting_gcode_tab(
                     .on_hover_text(tip);
                 if resp.clicked() {
                     ng.bottom_jobs_collapsed = !ng.bottom_jobs_collapsed;
+                    ui_layout.set_nesting_bottom_collapsed(ng.bottom_jobs_collapsed);
                 }
             });
     }

@@ -7,7 +7,11 @@ use crate::fonts::{
     COLOR_PANEL_SUB, bold_font, bold_text, draw_vertical_text,
 };
 use eframe::egui::{self, Align2, Color32, FontId, Margin, Pos2, Rect, Stroke};
-use mn_door_model::{DoorParams, round1};
+use mn_door_model::DoorParams;
+
+fn round1(v: f64) -> f64 {
+    mn_door_model::round1(v)
+}
 
 fn fmt_dim(v: f64) -> String {
     let r = round1(v);
@@ -70,10 +74,16 @@ pub fn draw_composite_section_panel(ui: &mut egui::Ui, params: &DoorParams) {
     let dk = params.frame_width.max(0.0);
     let nc = params.casing_width.max(0.0);
     let hc = params.rebate_depth.max(0.0);
-    let kh = params.gap.max(0.0);
+    let tg = params.tech_gap.max(0.0);
+    let hg = params.hinge_gap.max(0.0);
+    let lg = params.lock_gap.max(0.0);
 
-    let o_cho_w = round1(w + 2.0 * kh + 2.0 * dk);
-    let o_cho_h = round1(h + 2.0 * kh + dk);
+    let (o_cho_w, o_cho_h) = params.opening_dims();
+    let visual_o_cho_w = if params.width >= 100.0 {
+        o_cho_w
+    } else {
+        round1(w + params.opening_deductions().0)
+    };
 
     let panel_w = ui.available_width();
     let header_inner_w = (panel_w - 18.0).max(160.0);
@@ -151,7 +161,7 @@ pub fn draw_composite_section_panel(ui: &mut egui::Ui, params: &DoorParams) {
 
     let cw = rect.width() as f64;
     let ch = rect.height() as f64;
-    let total_visual_w = (o_cho_w + nc * 2.0).max(200.0);
+    let total_visual_w = (visual_o_cho_w + nc * 2.0).max(200.0);
     let visual_h = (kb + 40.0).max(80.0);
     let sc = ((cw - 48.0) / total_visual_w)
         .min((ch - 56.0) / visual_h)
@@ -159,11 +169,12 @@ pub fn draw_composite_section_panel(ui: &mut egui::Ui, params: &DoorParams) {
 
     let cx = rect.center().x as f64;
     let cy = rect.center().y as f64 - 4.0;
-    let left_outer = cx - (o_cho_w * sc) * 0.5;
-    let right_outer = cx + (o_cho_w * sc) * 0.5;
+    let left_outer = cx - (visual_o_cho_w * sc) * 0.5;
+    let right_outer = cx + (visual_o_cho_w * sc) * 0.5;
     let jamb_top = cy - (kb * sc) * 0.5;
     let jamb_h = (kb * sc).max(12.0);
     let jamb_thick = (dk * sc).max(4.0);
+    let tech_px = tg * sc;
 
     // Wall masonry left & right (#e2e8f0)
     let wall_fill = Color32::from_rgb(226, 232, 240);
@@ -190,18 +201,31 @@ pub fn draw_composite_section_panel(ui: &mut egui::Ui, params: &DoorParams) {
         );
     }
 
-    // Frame jambs (#dbeafe / #1e3a8a), rebate stops (#bfdbfe), L-casings (#fef3c7 / #b45309)
+    // Frame jambs (#dbeafe / #1e3a8a), tech-gap foam/shims, rebate stops (#bfdbfe), L-casings (#fef3c7 / #b45309)
     if dk > 0.0 && kb > 0.0 {
         let jamb_fill = Color32::from_rgb(219, 234, 254);
         let jamb_stroke = Stroke::new(1.3, Color32::from_rgb(30, 58, 138));
         let stop_fill = Color32::from_rgb(191, 219, 254);
         let casing_fill = Color32::from_rgb(254, 243, 199);
         let casing_stroke = Stroke::new(1.1, Color32::from_rgb(180, 83, 9));
+        let shim_fill = Color32::from_rgb(254, 249, 195);
 
-        for (idx, jx) in [left_outer, right_outer - jamb_thick]
-            .into_iter()
-            .enumerate()
-        {
+        if tech_px >= 1.0 {
+            let l_shim = Rect::from_min_size(
+                Pos2::new(left_outer as f32, jamb_top as f32),
+                egui::vec2(tech_px as f32, jamb_h as f32),
+            );
+            let r_shim = Rect::from_min_size(
+                Pos2::new((right_outer - tech_px) as f32, jamb_top as f32),
+                egui::vec2(tech_px as f32, jamb_h as f32),
+            );
+            painter.rect_filled(l_shim, 0.0, shim_fill);
+            painter.rect_filled(r_shim, 0.0, shim_fill);
+        }
+
+        let left_jamb_x = left_outer + tech_px;
+        let right_jamb_x = right_outer - tech_px - jamb_thick;
+        for (idx, jx) in [left_jamb_x, right_jamb_x].into_iter().enumerate() {
             let jrect = Rect::from_min_size(
                 Pos2::new(jx as f32, jamb_top as f32),
                 egui::vec2(jamb_thick as f32, jamb_h as f32),
@@ -244,10 +268,16 @@ pub fn draw_composite_section_panel(ui: &mut egui::Ui, params: &DoorParams) {
         }
     }
 
-    // Door leaf centered (#f8fafc / #0f172a)
+    // Door leaf positioned strictly by opening deductions (tg + dk + lg from left_outer)
     let door_px_w = w * sc;
     let door_px_t = (t * sc).max(4.0);
-    let door_x = cx - door_px_w * 0.5;
+    let door_x = if dk > 0.0 && kb > 0.0 {
+        left_outer + (tg + dk + lg) * sc
+    } else if params.width >= 100.0 && (tg > 0.0 || lg > 0.0 || hg > 0.0) {
+        left_outer + (tg + lg) * sc
+    } else {
+        cx - door_px_w * 0.5
+    };
     let door_y = jamb_top + 2.0;
     let door_rect = Rect::from_min_size(
         Pos2::new(door_x as f32, door_y as f32),

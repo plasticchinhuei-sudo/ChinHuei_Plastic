@@ -1772,7 +1772,7 @@ fn draw_label_designer_inline(
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
                                         if ui.add(mn_secondary_button("+", 11.0)).clicked() {
-                                            let mut tpl = LabelTemplateConfig::preset_60x40();
+                                            let mut tpl = LabelTemplateConfig::preset_80x80();
                                             let n = label_store.templates.len() + 1;
                                             tpl.id = cfg_ui.next_id("lbl_tpl");
                                             tpl.name = format!("Mẫu {n}");

@@ -838,17 +838,18 @@ pub fn import_from_public_mn_gcode() -> (MnDoorSettingsFile, usize, String) {
         .map(|p| p.id.clone())
         .unwrap_or_default();
 
-    let (label_settings, lbl_note) = match load_public_mn_gcode_labels() {
+    let (mut label_settings, lbl_note) = match load_public_mn_gcode_labels() {
         Some(mut store) => {
             let cnt = store.templates.len();
-            store.ensure_non_empty();
+            store.ensure_square_qr_presets();
             (store, format!("+ {cnt} mẫu tem"))
         }
         None => (LabelSettingsStore::default_presets(), "+ mẫu tem mặc định".into()),
     };
+    label_settings.ensure_square_qr_presets();
 
     for p in &mut gcode_res.profiles {
-        p.ensure_label_settings(&label_settings);
+        p.ensure_label_settings(&label_settings).ensure_square_qr_presets();
     }
 
     let note = format!("{} ({lbl_note})", gcode_res.source_note);
@@ -868,9 +869,10 @@ pub fn load_mn_door_settings() -> (MnDoorSettingsFile, usize, String) {
         if let Ok(mut parsed) = serde_json::from_str::<MnDoorSettingsFile>(clean)
             && !parsed.cnc_profiles.is_empty()
         {
-            parsed.label_settings.ensure_non_empty();
+            parsed.label_settings.ensure_square_qr_presets();
             for p in &mut parsed.cnc_profiles {
-                p.ensure_label_settings(&parsed.label_settings);
+                p.ensure_label_settings(&parsed.label_settings)
+                    .ensure_square_qr_presets();
             }
             let active_idx = parsed
                 .cnc_profiles

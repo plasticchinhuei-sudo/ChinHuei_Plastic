@@ -181,23 +181,24 @@ export const REGISTER_HTML = `<!DOCTYPE html>
       <div class="brand-title">CHIN HUEI</div>
       <div class="brand-sub">DOOR STUDIO • ĐĂNG KÝ TÀI KHOẢN</div>
     </div>
-    <div style="display:flex;gap:8px;">
-      <a class="nav-link" href="/orders">Web Lên Đơn (/orders)</a>
-      <a class="nav-link" href="/admin">Trang Quản Trị Admin</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="nav-link" href="/orders">Đặt Hàng (/orders)</a>
+      <a class="nav-link" href="/m">Check QR (/m)</a>
+      <a class="nav-link" href="/track">Tiến Độ (/track)</a>
     </div>
   </header>
 
   <main class="wrap">
     <section class="card">
       <div class="card-head">
-        <h1>Tạo Tài Khoản Đăng Nhập Độc Lập</h1>
-        <p>Đăng ký ID và Mật khẩu để đăng nhập trực tiếp vào phần mềm CHIN HUEI Door Studio.</p>
+        <h1>Đăng Ký Tài Khoản Bằng Gmail</h1>
+        <p>Nhập Gmail để đăng ký và nhận email xác nhận. Sau khi xác nhận, tài khoản mặc định ở chế độ Chỉ Xem cho tới khi Admin cấp quyền.</p>
       </div>
       <div class="card-body">
         <form id="registerForm">
           <div class="field">
-            <label for="regAccountId">Tài khoản (ID / Email) *</label>
-            <input id="regAccountId" type="text" minlength="3" required placeholder="VD: nv_cnc01 hoặc ten@chinhuei.vn" autocomplete="username" />
+            <label for="regAccountId">Địa chỉ Gmail / Email *</label>
+            <input id="regAccountId" type="email" required placeholder="VD: tenban@gmail.com" autocomplete="email" />
           </div>
           <div class="field">
             <label for="regFullName">Họ và tên *</label>
@@ -215,13 +216,25 @@ export const REGISTER_HTML = `<!DOCTYPE html>
             <label for="regPasswordConfirm">Nhập lại mật khẩu *</label>
             <input id="regPasswordConfirm" type="password" minlength="4" required placeholder="Nhập lại mật khẩu..." autocomplete="new-password" />
           </div>
-          <button id="regSubmitBtn" class="btn-submit" type="submit">ĐĂNG KÝ TÀI KHOẢN</button>
+          <button id="regSubmitBtn" class="btn-submit" type="submit">ĐĂNG KÝ &amp; GỬI XÁC NHẬN GMAIL</button>
         </form>
 
         <div id="regAlert" class="alert"></div>
 
+        <div id="verifyStepBox" style="display:none;margin-top:14px;padding:14px;border:1.5px solid #cbd5e1;border-radius:10px;background:#f8fafc;">
+          <div style="font-weight:800;font-size:13.5px;color:#0f172a;margin-bottom:6px;">Bước 2: Mở Gmail &amp; bấm link xác nhận</div>
+          <div id="verifyEmailDisplay" style="font-size:12.5px;color:#334155;margin-bottom:8px;"></div>
+          <div style="font-size:12.5px;color:#334155;line-height:1.5;margin-bottom:10px;">
+            Mở hộp thư Gmail của bạn và bấm nút <strong>Xác Nhận Gmail Ngay</strong> trong thư là hoàn tất (kiểm tra thêm mục Thư rác/Spam nếu chưa thấy).
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button id="resendEmailBtn" type="button" style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1e293b;font-weight:600;font-size:12px;cursor:pointer;">↻ Gửi lại email xác nhận</button>
+            <a href="/orders" style="font-size:12px;font-weight:700;color:#b91c1c;text-decoration:none;">Đăng nhập sau khi xác nhận →</a>
+          </div>
+        </div>
+
         <div class="hint-box">
-          Sau khi đăng ký thành công, mở <strong>CHIN HUEI Door Studio</strong> -> nhập <code>ID</code> và <code>Mật khẩu</code> vừa tạo để mở khóa phần mềm.
+          Tài khoản tự đăng ký mặc định ở chế độ <strong>Chỉ Xem (<code>viewer</code>)</strong>, không thể tạo/sửa đơn hay quét QR công đoạn cho đến khi Super Admin (<code>plasticchinhuei@gmail.com</code>) cấp quyền.
         </div>
       </div>
     </section>
@@ -232,6 +245,10 @@ export const REGISTER_HTML = `<!DOCTYPE html>
       var form = document.getElementById('registerForm');
       var alertBox = document.getElementById('regAlert');
       var submitBtn = document.getElementById('regSubmitBtn');
+      var verifyBox = document.getElementById('verifyStepBox');
+      var verifyEmailDisplay = document.getElementById('verifyEmailDisplay');
+      var resendEmailBtn = document.getElementById('resendEmailBtn');
+      var pendingEmail = '';
 
       function showAlert(msg, isErr) {
         alertBox.className = 'alert ' + (isErr ? 'err' : 'ok');
@@ -240,14 +257,14 @@ export const REGISTER_HTML = `<!DOCTYPE html>
 
       form.addEventListener('submit', async function (e) {
         e.preventDefault();
-        var accountId = document.getElementById('regAccountId').value.trim();
+        var accountId = document.getElementById('regAccountId').value.trim().toLowerCase();
         var fullName = document.getElementById('regFullName').value.trim();
         var phone = document.getElementById('regPhone').value.trim();
         var password = document.getElementById('regPassword').value;
         var confirm = document.getElementById('regPasswordConfirm').value;
 
-        if (!accountId || accountId.indexOf(' ') >= 0) {
-          showAlert('ID tài khoản không được để trống hoặc chứa khoảng trắng.', true);
+        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(accountId)) {
+          showAlert('Vui lòng nhập địa chỉ Gmail / Email hợp lệ (VD: tenban@gmail.com).', true);
           return;
         }
         if (password.length < 4) {
@@ -275,10 +292,11 @@ export const REGISTER_HTML = `<!DOCTYPE html>
           if (!res.ok || !data.ok) {
             throw new Error(data.error || ('Lỗi HTTP ' + res.status));
           }
+          pendingEmail = data.account_id;
+          verifyEmailDisplay.innerHTML = 'Gmail chờ xác nhận: <strong>' + pendingEmail + '</strong>';
+          verifyBox.style.display = 'block';
           showAlert(
-            'Tạo tài khoản thành công! ID của bạn: <code>' +
-            data.account_id +
-            '</code>. Hãy mở phần mềm <strong>CHIN HUEI Door Studio</strong> và đăng nhập ngay.',
+            'Đăng ký thành công (quyền mặc định: <strong>Chỉ Xem</strong>)!<br/>' + (data.mail_notice || ''),
             false
           );
           form.reset();
@@ -286,6 +304,25 @@ export const REGISTER_HTML = `<!DOCTYPE html>
           showAlert(err.message || 'Đăng ký thất bại.', true);
         } finally {
           submitBtn.disabled = false;
+        }
+      });
+
+      resendEmailBtn.addEventListener('click', async function () {
+        if (!pendingEmail) return;
+        resendEmailBtn.disabled = true;
+        try {
+          var res = await fetch('/api/v1/auth/resend-verification', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: pendingEmail })
+          });
+          var data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || 'Gửi lại thất bại');
+          showAlert(data.mail_notice || 'Đã gửi lại email xác nhận.', false);
+        } catch (err) {
+          showAlert(err.message || 'Gửi lại email thất bại.', true);
+        } finally {
+          resendEmailBtn.disabled = false;
         }
       });
     })();

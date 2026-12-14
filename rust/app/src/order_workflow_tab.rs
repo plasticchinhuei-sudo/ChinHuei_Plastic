@@ -10,6 +10,11 @@ use crate::fonts::{
 };
 use crate::nesting_gcode_tab::NestingGcodeState;
 use crate::state::{AppTab, StudioState};
+use crate::ui_layout::{
+    UiLayoutManager, WORKFLOW_LEFT_MAX_W, WORKFLOW_LEFT_MIN_W, WORKFLOW_MODAL_MAX_H,
+    WORKFLOW_MODAL_MAX_W, WORKFLOW_MODAL_MIN_H, WORKFLOW_MODAL_MIN_W, WORKFLOW_RIGHT_MAX_W,
+    WORKFLOW_RIGHT_MIN_W, with_locked_panel_rect,
+};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use mn_door_model::round1;
 use mn_sql_module::client::{SyncCommand, SyncEvent, WorkflowSyncClient};
@@ -563,37 +568,48 @@ pub fn draw_order_workflow_tab(
     studio: &mut StudioState,
     nesting: &mut NestingGcodeState,
     wf: &mut OrderWorkflowState,
+    ui_layout: &mut UiLayoutManager,
 ) {
     wf.sync_edit_draft_from_selection();
     let ctx = ui.ctx().clone();
     let avail_w = ctx.content_rect().width();
-    let left_w = (avail_w * 0.23).clamp(260.0, 320.0);
-    let right_w = (avail_w * 0.25).clamp(285.0, 360.0);
+    let left_w = ui_layout
+        .data
+        .workflow_left_width
+        .unwrap_or_else(|| (avail_w * 0.23).clamp(260.0, 320.0))
+        .clamp(WORKFLOW_LEFT_MIN_W, WORKFLOW_LEFT_MAX_W);
+    let right_w = ui_layout
+        .data
+        .workflow_right_width
+        .unwrap_or_else(|| (avail_w * 0.25).clamp(285.0, 360.0))
+        .clamp(WORKFLOW_RIGHT_MIN_W, WORKFLOW_RIGHT_MAX_W);
 
     let side_frame = egui::Frame::new()
         .fill(COLOR_PANEL)
         .stroke(Stroke::new(1.0, COLOR_LINE))
         .inner_margin(Margin::same(0));
 
-    egui::Panel::left("order_wf_left_pane")
+    let left_resp = egui::Panel::left("order_wf_left_pane")
         .frame(side_frame)
         .resizable(true)
         .default_size(left_w)
-        .min_size(245.0)
-        .max_size(380.0)
+        .min_size(WORKFLOW_LEFT_MIN_W)
+        .max_size(WORKFLOW_LEFT_MAX_W)
         .show(ui, |ui| {
-            draw_left_orders_pane(ui, studio, wf);
+            with_locked_panel_rect(ui, |ui| draw_left_orders_pane(ui, studio, wf));
         });
+    ui_layout.set_workflow_left_width(left_resp.response.rect.width());
 
-    egui::Panel::right("order_wf_right_pane")
+    let right_resp = egui::Panel::right("order_wf_right_pane")
         .frame(side_frame)
         .resizable(true)
         .default_size(right_w)
-        .min_size(270.0)
-        .max_size(430.0)
+        .min_size(WORKFLOW_RIGHT_MIN_W)
+        .max_size(WORKFLOW_RIGHT_MAX_W)
         .show(ui, |ui| {
-            draw_right_details_pane(ui, studio, wf);
+            with_locked_panel_rect(ui, |ui| draw_right_details_pane(ui, studio, wf));
         });
+    ui_layout.set_workflow_right_width(right_resp.response.rect.width());
 
     egui::CentralPanel::default()
         .frame(
@@ -605,7 +621,7 @@ pub fn draw_order_workflow_tab(
             draw_center_pipeline_pane(ui, studio, nesting, wf);
         });
 
-    draw_custom_workflow_modal(&ctx, studio, wf);
+    draw_custom_workflow_modal(&ctx, studio, wf, ui_layout);
 }
 
 fn draw_left_orders_pane(
@@ -645,7 +661,8 @@ fn draw_left_orders_pane(
             egui::Frame::new()
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_min_width(inner_w);
+                    let scroll_w = (ui.available_width() - 4.0).max(100.0);
+                    ui.set_max_width(scroll_w);
                     if wf.create_panel_open {
                         egui::Frame::new()
                             .fill(COLOR_PANEL_SUB)
@@ -1422,7 +1439,8 @@ fn draw_right_details_pane(
             egui::Frame::new()
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_min_width(inner_w);
+                    let scroll_w = (ui.available_width() - 4.0).max(100.0);
+                    ui.set_max_width(scroll_w);
                     match wf.right_tab {
                         RightPaneTab::Customer => {
                             ui.label(bold_text("Thông tin khách hàng / công trình", 12.0).color(COLOR_INK));
@@ -1437,7 +1455,7 @@ fn draw_right_details_pane(
                                 ui.label(RichText::new(lbl).size(10.5).color(COLOR_MUTED));
                                 ui.add(
                                     egui::TextEdit::singleline(field)
-                                        .desired_width(inner_w - 4.0),
+                                        .desired_width((scroll_w - 12.0).max(60.0)),
                                 );
                                 ui.add_space(4.0);
                             }
@@ -1446,7 +1464,7 @@ fn draw_right_details_pane(
                             ui.add(
                                 egui::TextEdit::multiline(&mut wf.edit_meta.notes)
                                     .desired_rows(3)
-                                    .desired_width(inner_w - 4.0),
+                                    .desired_width((scroll_w - 12.0).max(60.0)),
                             );
                             ui.add_space(6.0);
 
@@ -1621,17 +1639,24 @@ fn draw_custom_workflow_modal(
     ctx: &egui::Context,
     studio: &mut StudioState,
     wf: &mut OrderWorkflowState,
+    ui_layout: &mut UiLayoutManager,
 ) {
     if !wf.wf_modal_open {
         return;
     }
     let mut open = wf.wf_modal_open;
-    egui::Window::new("Tùy biến quy trình sản xuất (1..20 bước)")
+    let mut win = egui::Window::new("Tùy biến quy trình sản xuất (1..20 bước)")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_width(540.0)
-        .show(ctx, |ui| {
+        .min_size([WORKFLOW_MODAL_MIN_W, WORKFLOW_MODAL_MIN_H])
+        .max_size([WORKFLOW_MODAL_MAX_W, WORKFLOW_MODAL_MAX_H]);
+    if let Some(saved) = ui_layout.data.workflow_modal_size {
+        win = win.default_size(saved);
+    } else {
+        win = win.default_width(540.0);
+    }
+    if let Some(win_resp) = win.show(ctx, |ui| {
             ui.label(bold_text("Tên quy trình:", 11.5).color(COLOR_INK));
             ui.add(egui::TextEdit::singleline(&mut wf.wf_name).desired_width(480.0));
             ui.add_space(4.0);
@@ -1711,7 +1736,11 @@ fn draw_custom_workflow_modal(
                     }
                 });
             });
-        });
+        })
+    {
+        let r = win_resp.response.rect;
+        ui_layout.set_workflow_modal_size([r.width(), r.height()]);
+    }
     wf.wf_modal_open = open;
 }
 

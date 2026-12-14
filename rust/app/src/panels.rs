@@ -270,7 +270,14 @@ fn draw_mini_add_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Resp
 }
 
 fn draw_template_thumbnail(ui: &mut egui::Ui, tpl: &DoorTemplate) {
-    let size = egui::vec2(38.0, 52.0);
+    draw_template_thumbnail_sized(ui, tpl, egui::vec2(38.0, 52.0));
+}
+
+pub(crate) fn draw_template_thumbnail_sized(
+    ui: &mut egui::Ui,
+    tpl: &DoorTemplate,
+    size: egui::Vec2,
+) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, COLOR_PANEL_SUB);
@@ -409,7 +416,7 @@ pub fn draw_left_panel(ui: &mut egui::Ui, st: &mut StudioState) {
             ui.add(
                 egui::TextEdit::singleline(&mut st.search_query)
                     .hint_text("Tìm mẫu cửa Composite...")
-                    .desired_width(inner_w),
+                    .desired_width((inner_w - 12.0).max(60.0)),
             );
         })
         .response;
@@ -549,6 +556,20 @@ pub fn draw_left_panel(ui: &mut egui::Ui, st: &mut StudioState) {
 }
 
 pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
+    draw_right_panel_with_action(
+        ui,
+        st,
+        "Thêm Cánh",
+        "Thêm cánh hiện tại vào hàng đợi Nesting & Gcode",
+    )
+}
+
+pub fn draw_right_panel_with_action(
+    ui: &mut egui::Ui,
+    st: &mut StudioState,
+    action_label: &str,
+    action_hover: &str,
+) -> bool {
     let mut add_door_clicked = false;
     let pane_w = ui.available_width();
     draw_pane_header(ui, pane_w, "Thông Số Cửa Composite", None);
@@ -618,7 +639,7 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                                 ui.vertical(|ui| {
                                     ui.set_width(col3);
                                     ui.label(
-                                        egui::RichText::new("Dài (h)")
+                                        egui::RichText::new("Cao (h)")
                                             .size(10.5)
                                             .color(COLOR_MUTED),
                                     );
@@ -672,11 +693,17 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                     ui.add_space(6.0);
 
                     // 2. Khung Cửa Composite (Value = 0 tắt)
-                    let sum_frame = format!(
-                        "KB {} · DK {}",
-                        st.working.params.frame_depth.round() as i64,
-                        st.working.params.frame_width.round() as i64
-                    );
+                    let sum_frame = if st.working.params.frame_depth <= 0.0
+                        && st.working.params.frame_width <= 0.0
+                    {
+                        "Tắt khung".to_string()
+                    } else {
+                        format!(
+                            "KB {} · DK {}",
+                            st.working.params.frame_depth.round() as i64,
+                            st.working.params.frame_width.round() as i64
+                        )
+                    };
                     if accordion_section(
                         ui,
                         card_w,
@@ -686,6 +713,7 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                         |ui, bw| {
                             let col3 = ((bw - 10.0) / 3.0).floor().max(46.0);
                             let mut frame_changed = false;
+                            let mut side_gap_changed = false;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 ui.vertical(|ui| {
@@ -739,27 +767,99 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                             });
 
                             ui.add_space(5.0);
-                            let col2 = ((bw - 6.0) / 2.0).floor().max(60.0);
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().item_spacing.x = 5.0;
                                 ui.vertical(|ui| {
-                                    ui.set_width(col2);
+                                    ui.set_width(col3);
                                     ui.label(
-                                        egui::RichText::new("Hèm cửa (hc)")
+                                        egui::RichText::new("Hèm (hc)")
                                             .size(10.5)
                                             .color(COLOR_MUTED),
                                     );
                                     frame_changed |= mn_num_box(
                                         ui,
                                         "num_hc",
-                                        col2,
+                                        col3,
                                         &mut st.working.params.rebate_depth,
                                         0.5,
                                         0.0..=60.0,
                                     );
                                 });
                                 ui.vertical(|ui| {
-                                    ui.set_width(col2);
+                                    ui.set_width(col3);
+                                    ui.label(
+                                        egui::RichText::new("Hở bọ (hb)")
+                                            .size(10.5)
+                                            .color(COLOR_MUTED),
+                                    );
+                                    frame_changed |= mn_num_box(
+                                        ui,
+                                        "num_hb",
+                                        col3,
+                                        &mut st.working.params.tech_gap,
+                                        0.5,
+                                        0.0..=50.0,
+                                    );
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(col3);
+                                    ui.label(
+                                        egui::RichText::new("Hở nền (hn)")
+                                            .size(10.5)
+                                            .color(COLOR_MUTED),
+                                    );
+                                    frame_changed |= mn_num_box(
+                                        ui,
+                                        "num_hn",
+                                        col3,
+                                        &mut st.working.params.floor_gap,
+                                        0.5,
+                                        0.0..=50.0,
+                                    );
+                                });
+                            });
+
+                            ui.add_space(5.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.vertical(|ui| {
+                                    ui.set_width(col3);
+                                    ui.label(
+                                        egui::RichText::new("Hở lề (hl)")
+                                            .size(10.5)
+                                            .color(COLOR_MUTED),
+                                    );
+                                    let ch = mn_num_box(
+                                        ui,
+                                        "num_hl",
+                                        col3,
+                                        &mut st.working.params.hinge_gap,
+                                        0.5,
+                                        0.0..=30.0,
+                                    );
+                                    frame_changed |= ch;
+                                    side_gap_changed |= ch;
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(col3);
+                                    ui.label(
+                                        egui::RichText::new("Hở khóa (hk)")
+                                            .size(10.5)
+                                            .color(COLOR_MUTED),
+                                    );
+                                    let ch = mn_num_box(
+                                        ui,
+                                        "num_hk",
+                                        col3,
+                                        &mut st.working.params.lock_gap,
+                                        0.5,
+                                        0.0..=30.0,
+                                    );
+                                    frame_changed |= ch;
+                                    side_gap_changed |= ch;
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(col3);
                                     ui.label(
                                         egui::RichText::new("Khe hở (kh)")
                                             .size(10.5)
@@ -768,13 +868,34 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                                     frame_changed |= mn_num_box(
                                         ui,
                                         "num_kh",
-                                        col2,
+                                        col3,
                                         &mut st.working.params.gap,
                                         0.5,
                                         0.0..=30.0,
                                     );
                                 });
                             });
+                            if side_gap_changed {
+                                st.working.params.gap = round1(
+                                    (st.working.params.hinge_gap.max(0.0)
+                                        + st.working.params.lock_gap.max(0.0))
+                                        * 0.5,
+                                );
+                            }
+                            let (dw, dh) = st.working.params.opening_deductions();
+                            let (ow, oh) = st.working.params.opening_dims();
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Trừ R/C: -{} / -{} mm · Ô chờ: {} × {}",
+                                    dw.round() as i64,
+                                    dh.round() as i64,
+                                    ow.round() as i64,
+                                    oh.round() as i64,
+                                ))
+                                .size(10.0)
+                                .color(COLOR_MUTED),
+                            );
                             if frame_changed {
                                 st.apply_formulas();
                             }
@@ -835,6 +956,10 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                                     ("nc", st.working.params.casing_width),
                                     ("hc", st.working.params.rebate_depth),
                                     ("kh", st.working.params.gap),
+                                    ("hb", st.working.params.tech_gap),
+                                    ("hn", st.working.params.floor_gap),
+                                    ("hl", st.working.params.hinge_gap),
+                                    ("hk", st.working.params.lock_gap),
                                 ];
                                 let mut copied_chip: Option<&str> = None;
                                 ui.horizontal_wrapped(|ui| {
@@ -1587,12 +1712,12 @@ pub fn draw_right_panel(ui: &mut egui::Ui, st: &mut StudioState) -> bool {
                 .inner_margin(Margin::symmetric(8, 7))
                 .show(ui, |ui| {
                     let btn_w = (pane_w - 34.0).max(120.0);
-                    let btn = mn_primary_button("Thêm Cánh", 18.0)
+                    let btn = mn_primary_button(action_label, 18.0)
                         .stroke(Stroke::new(1.0, COLOR_PRIMARY_DARK))
                         .corner_radius(CornerRadius::same(5));
                     if ui
                         .add_sized([btn_w, 58.0], btn)
-                        .on_hover_text("Thêm cánh hiện tại vào hàng đợi Nesting & Gcode")
+                        .on_hover_text(action_hover)
                         .clicked()
                     {
                         add_door_clicked = true;

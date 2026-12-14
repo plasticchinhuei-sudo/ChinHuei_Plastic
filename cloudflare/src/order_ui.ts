@@ -1,3 +1,4 @@
+import { PINNED_TOP_NAV_CSS, renderPinnedTopNav } from './shared_nav';
 import { ORDER_XLSX_CLIENT_JS } from './xlsx_export';
 
 export const ORDER_HTML = `<!DOCTYPE html>
@@ -267,7 +268,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
     }
     .editor-grid {
       display: grid;
-      grid-template-columns: 2.1fr 0.95fr 0.95fr 0.95fr 0.85fr;
+      grid-template-columns: 1.85fr 1.1fr 0.85fr 0.85fr 0.85fr 0.75fr;
       gap: 8px;
       align-items: end;
     }
@@ -1322,9 +1323,11 @@ export const ORDER_HTML = `<!DOCTYPE html>
       #orderBody tr.ex-data-row.is-selected td:first-child { box-shadow: none !important; color: #333333 !important; font-weight: 400 !important; }
       .ex-num-lg, .ex-frame-cell { font-size: 12px; }
     }
+${PINNED_TOP_NAV_CSS}
   </style>
 </head>
 <body>
+${renderPinnedTopNav('orders')}
   <header class="ch-masthead no-print">
     <div class="ch-masthead-inner">
       <a class="ch-brand-lockup" href="/">
@@ -1354,7 +1357,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
   <nav class="ch-navbar no-print" aria-label="&#272;i&#7873;u h&#432;&#7899;ng &#273;&#7863;t h&agrave;ng">
     <div class="ch-navbar-inner">
       <div class="ch-nav-group">
-        <a class="ch-nav-item active" href="/">&#272;&#7863;t H&agrave;ng</a>
+        <a class="ch-nav-item active" href="/orders">&#272;&#7863;t H&agrave;ng</a>
         <button type="button" class="ch-nav-item" id="navDoorBtn">M&#7851;u C&#7917;a</button>
         <button type="button" class="ch-nav-item" id="navColorBtn">M&agrave;u Phim PVC</button>
         <button type="button" class="ch-nav-item" id="openOrdersTopBtn">
@@ -1362,8 +1365,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
         </button>
       </div>
       <div class="ch-nav-group">
-        <a class="ch-nav-item" href="/register">&#272;&#259;ng K&yacute; TK</a>
-        <a class="ch-nav-item" href="/admin">Qu&#7843;n Tr&#7883;</a>
+        <a class="ch-nav-item" href="/register">&#272;&#259;ng K&yacute; Gmail</a>
       </div>
     </div>
   </nav>
@@ -1403,6 +1405,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
           </div>
         </div>
         <div class="status-bar" id="statusBar"></div>
+        <div id="viewerReadOnlyBanner" style="display:none;margin-top:8px;padding:9px 12px;border:1.5px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:8px;font-size:12.5px;font-weight:700;"></div>
       </section>
 
       <!-- Card A: Thong Tin Don Hang -->
@@ -1522,6 +1525,13 @@ export const ORDER_HTML = `<!DOCTYPE html>
               <input class="field-ctrl" id="edDoorCode" type="text" list="doorCatalogList" placeholder="VD: C&#7917;a ph&#7859;ng..." />
               <button type="button" class="pick-tag-btn" id="edPickDoorBtn">M&#7851;u 2027</button>
             </div>
+          </div>
+          <div class="field-group">
+            <label class="field-lbl" for="edDoorType">Quy tr&#236;nh c&#7917;a</label>
+            <select class="field-ctrl" id="edDoorType">
+              <option value="cnc">C&#7917;a ch&#7841;y CNC (8 b&#432;&#7899;c)</option>
+              <option value="flat">C&#7917;a ph&#7859;ng (6 b&#432;&#7899;c)</option>
+            </select>
           </div>
           <div class="field-group">
             <label class="field-lbl" for="edOpenW">R&#7897;ng &ocirc; ch&#7901; (mm)</label>
@@ -1835,8 +1845,8 @@ export const ORDER_HTML = `<!DOCTYPE html>
           <div style="font-family:'Montserrat',sans-serif;font-size:15px;font-weight:700;color:var(--primary);text-transform:uppercase;">&#272;&#259;ng nh&#7853;p &#273;&#7875; xem &amp; qu&#7843;n l&yacute; &#273;&#417;n h&agrave;ng</div>
           <div style="font-size:12.5px;color:var(--muted);">Kh&aacute;ch h&agrave;ng c&oacute; th&#7875; l&ecirc;n &amp; g&#7917;i &#273;&#417;n tr&#7921;c ti&#7871;p m&agrave; kh&ocirc;ng c&#7847;n &#273;&#259;ng nh&#7853;p. Nh&acirc;n vi&ecirc;n/&#272;&#7841;i l&yacute; &#273;&#259;ng nh&#7853;p t&agrave;i kho&#7843;n ChinHuei &#273;&#7875; xem, s&#7917;a tr&#7841;ng th&aacute;i ho&#7863;c in l&#7841;i &#273;&#417;n c&#361;.</div>
           <div class="field">
-            <label for="loginId">T&agrave;i kho&#7843;n ID / Email</label>
-            <input class="ctrl" id="loginId" type="text" placeholder="admin" />
+            <label for="loginId">Gmail / T&agrave;i kho&#7843;n</label>
+            <input class="ctrl" id="loginId" type="text" placeholder="tenban@gmail.com" />
           </div>
           <div class="field">
             <label for="loginPass">M&#7853;t kh&#7849;u</label>
@@ -1844,9 +1854,8 @@ export const ORDER_HTML = `<!DOCTYPE html>
           </div>
           <button type="button" class="btn-primary-red" id="doLoginBtn">&#272;&#259;ng Nh&#7853;p</button>
           <div id="loginStatus" style="font-size:12.5px;color:var(--alert);min-height:18px;"></div>
-          <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--border-light);">
-            <a class="link-muted" href="/register">Ch&#432;a c&oacute; t&agrave;i kho&#7843;n? &#272;&#259;ng k&yacute; ngay &rarr;</a>
-            <a class="link-muted" href="/admin">C&#7893;ng Admin &rarr;</a>
+          <div style="display:flex;justify-content:flex-start;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--border-light);">
+            <a class="link-muted" href="/register">Ch&#432;a c&oacute; t&agrave;i kho&#7843;n? &#272;&#259;ng k&yacute; Gmail ngay &rarr;</a>
           </div>
         </div>
 
@@ -1880,6 +1889,8 @@ export const ORDER_HTML = `<!DOCTYPE html>
       var THEME_KEY = 'chinhuei_order_theme_v2';
       var AUTH_KEY = 'chinhuei_order_auth_v1';
       var HWID_KEY = 'chinhuei_order_web_hwid';
+      var SHARED_SESSION_KEY = 'chinhuei_account_session_v1';
+      var SHARED_HWID_KEY = 'chinhuei_web_hwid_v1';
 
       var DOOR_CATALOG = [
         { code: 'Cửa phẳng', cat: 'Cửa phẳng', desc: 'Flush Door — Cánh phẳng trơn tối giản (tr. 06–11)', kind: 'flat' },
@@ -1955,9 +1966,23 @@ export const ORDER_HTML = `<!DOCTYPE html>
         cancelled: 'Đã hủy'
       };
 
+      function inferDoorType(doorCode) {
+        var s = String(doorCode || '').toLowerCase()
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+        if (s.indexOf('cnc') !== -1 || s.indexOf('huynh') !== -1 || s.indexOf('hut') !== -1 ||
+            s.indexOf('thuvien') !== -1 || s.indexOf('tvc') !== -1 || s.indexOf('vom') !== -1 ||
+            s.indexOf('kinh') !== -1 || s.indexOf('la sach') !== -1 || s.indexOf('khac') !== -1 ||
+            s.indexOf('ranh') !== -1) {
+          return 'cnc';
+        }
+        if (s.indexOf('phang') !== -1 || s.indexOf('flush') !== -1) return 'flat';
+        return 'cnc';
+      }
+
       function createBlankRow(defaultQty) {
         return {
           door_code: '',
+          door_type: 'cnc',
           qty: defaultQty === undefined ? 0 : defaultQty,
           unit: 'Bộ',
           line_total: 0,
@@ -1984,8 +2009,13 @@ export const ORDER_HTML = `<!DOCTYPE html>
       var activeDoorCat = 'Tất cả';
       var activeColorGroup = 'Tất cả';
       var drawingNoteTouched = false;
+      var doorTypeTouched = false;
       var session = loadSession();
       var ordersCache = [];
+      var lastDeltaSeq = 0;
+      var deltaInitialized = false;
+      var deltaInFlight = false;
+      var ordersPollTimer = null;
 
       function byId(id) { return document.getElementById(id); }
 
@@ -2125,6 +2155,11 @@ export const ORDER_HTML = `<!DOCTYPE html>
 
       function loadSession() {
         try {
+          var sharedRaw = localStorage.getItem(SHARED_SESSION_KEY);
+          if (sharedRaw) {
+            var sharedParsed = JSON.parse(sharedRaw);
+            if (sharedParsed && sharedParsed.account_id && sharedParsed.proof) return sharedParsed;
+          }
           var raw = localStorage.getItem(AUTH_KEY);
           if (!raw) return null;
           var parsed = JSON.parse(raw);
@@ -2136,10 +2171,20 @@ export const ORDER_HTML = `<!DOCTYPE html>
       function saveSession(next) {
         session = next;
         try {
-          if (next) localStorage.setItem(AUTH_KEY, JSON.stringify(next));
-          else localStorage.removeItem(AUTH_KEY);
+          if (next) {
+            if (!next.machine_hwid) next.machine_hwid = getWebHwid();
+            var serialized = JSON.stringify(next);
+            localStorage.setItem(AUTH_KEY, serialized);
+            localStorage.setItem(SHARED_SESSION_KEY, serialized);
+            localStorage.setItem(SHARED_HWID_KEY, next.machine_hwid);
+          } else {
+            localStorage.removeItem(AUTH_KEY);
+            localStorage.removeItem(SHARED_SESSION_KEY);
+          }
         } catch (e) {}
         updateAuthBadge();
+        syncReadOnlyViewerUi();
+        if (window.__mnSyncNavLocks) window.__mnSyncNavLocks();
       }
 
       function formatVnd(n) {
@@ -2220,8 +2265,12 @@ export const ORDER_HTML = `<!DOCTYPE html>
       }
 
       function readEditorRow() {
+        var doorCode = (byId('edDoorCode').value || '').trim();
+        var dtVal = byId('edDoorType') ? byId('edDoorType').value : '';
+        var doorType = (dtVal === 'flat' || dtVal === 'cnc') ? dtVal : inferDoorType(doorCode);
         return {
-          door_code: (byId('edDoorCode').value || '').trim(),
+          door_code: doorCode,
+          door_type: doorType,
           qty: numOrDef(byId('edQty').value, 0),
           unit: 'Bộ',
           line_total: 0,
@@ -2269,6 +2318,9 @@ export const ORDER_HTML = `<!DOCTYPE html>
         if (!r) return;
         editingRowIndex = idx;
         byId('edDoorCode').value = r.door_code || '';
+        var rType = (r.door_type === 'flat' || r.door_type === 'cnc') ? r.door_type : inferDoorType(r.door_code || '');
+        if (byId('edDoorType')) byId('edDoorType').value = rType;
+        doorTypeTouched = true;
         byId('edOpenW').value = fmtComma(r.opening_w, false);
         byId('edOpenH').value = fmtComma(r.opening_h, false);
         byId('edWallT').value = fmtComma(r.wall_thick, false);
@@ -2293,8 +2345,10 @@ export const ORDER_HTML = `<!DOCTYPE html>
 
       function clearRowEditor(keepTemplate) {
         editingRowIndex = -1;
+        doorTypeTouched = false;
         if (!keepTemplate) {
           byId('edDoorCode').value = '';
+          if (byId('edDoorType')) byId('edDoorType').value = 'cnc';
           byId('edColorCode').value = '';
           byId('edOpenDir').value = '';
           byId('edLockType').value = '';
@@ -2378,9 +2432,12 @@ export const ORDER_HTML = `<!DOCTYPE html>
             var qtyNum = Number(r.qty);
             var qtyTxt = isFinite(qtyNum) ? fmtComma(qtyNum, true) : '';
 
+            var dtTag = (r.door_type === 'flat' || (!r.door_type && inferDoorType(r.door_code || '') === 'flat'))
+              ? '<span style="display:inline-block;margin-left:5px;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;background:#eef2ff;color:#1e3a8a;border:1px solid #c7d2fe;">Phẳng</span>'
+              : '<span style="display:inline-block;margin-left:5px;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;background:#fff1f2;color:#b91c1c;border:1px solid #fecaca;">CNC</span>';
             html += '<tr class="ex-data-row' + (isSel ? ' is-selected' : '') + '" data-row-idx="' + i + '" title="Nhấn để sửa dòng #' + (i + 1) + '">' +
               '<td class="ex-cell-stt">' + (i + 1) + '</td>' +
-              '<td class="ex-cell-door">' + escapeHtml(r.door_code || '') + '</td>' +
+              '<td class="ex-cell-door">' + escapeHtml(r.door_code || '') + dtTag + '</td>' +
               '<td class="ex-num-lg num-tab">' + escapeHtml(fmtComma(sp.opening_w, false)) + '</td>' +
               '<td class="ex-num-lg num-tab">' + escapeHtml(fmtComma(sp.opening_h, false)) + '</td>' +
               '<td class="ex-num-lg num-tab">' + escapeHtml(fmtComma(sp.wall_thick, false)) + '</td>' +
@@ -2647,13 +2704,17 @@ export const ORDER_HTML = `<!DOCTYPE html>
         var h = { 'Content-Type': 'application/json' };
         if (session && session.account_id && session.proof) {
           h['X-Account-Id'] = session.account_id;
-          h['X-Account-Hwid'] = getWebHwid();
+          h['X-Account-Hwid'] = session.machine_hwid || getWebHwid();
           h['X-Account-Proof'] = session.proof;
         }
         return h;
       }
 
       async function submitOrder() {
+        if (session && !canCreateOrders()) {
+          setStatus('Tài khoản đang ở chế độ Chỉ Xem (viewer). Chỉ Admin mới có thể cấp quyền tạo/gửi đơn.', true);
+          return;
+        }
         var payload = collectOrderPayload();
         if (!payload.customer_name) {
           setStatus('Vui lòng nhập Tên Khách hàng trên phiếu đặt hàng.', true);
@@ -2718,7 +2779,9 @@ export const ORDER_HTML = `<!DOCTYPE html>
           listView.style.display = 'flex';
           byId('loggedUserLabel').textContent = 'Tài khoản: ' + session.account_id;
           fetchOrdersList();
+          startOrdersDeltaPolling();
         } else {
+          stopOrdersDeltaPolling();
           loginView.style.display = 'flex';
           listView.style.display = 'none';
         }
@@ -2748,9 +2811,22 @@ export const ORDER_HTML = `<!DOCTYPE html>
           });
           var data = await res.json();
           if (!res.ok || !data.ok) {
+            if (data && data.code === 'email_not_verified') {
+              st.innerHTML = escapeHtml(data.error || 'Gmail chưa được xác nhận.') + ' <a href="/register" style="color:var(--secondary);font-weight:700;">Mở trang Đăng ký / Xác nhận Gmail →</a>';
+              return;
+            }
             throw new Error(data.error || 'Sai tài khoản hoặc mật khẩu');
           }
-          saveSession({ account_id: data.account_id, proof: data.proof, role: data.role || 'user' });
+          saveSession({
+            account_id: data.account_id,
+            proof: data.proof,
+            role: data.role || 'viewer',
+            permissions: data.permissions || [],
+            allowed_stages: data.allowed_stages || [],
+            access: data.access || null,
+            machine_hwid: getWebHwid(),
+            full_name: data.customer_name || data.full_name || data.account_id
+          });
           byId('loginPass').value = '';
           syncOrdersModalView();
         } catch (err) {
@@ -2758,27 +2834,197 @@ export const ORDER_HTML = `<!DOCTYPE html>
         }
       }
 
-      async function fetchOrdersList() {
+      async function fetchOrdersList(opts) {
+        opts = opts || {};
         if (!session) return;
         var stEl = byId('ordersListStatus');
-        stEl.textContent = 'Đang tải danh sách đơn hàng...';
+        if (!opts.silent) {
+          stEl.textContent = 'Đang tải danh sách đơn hàng...';
+        }
         var q = encodeURIComponent((byId('ordersSearch').value || '').trim());
         var st = encodeURIComponent(byId('ordersStatusFilter').value || '');
         try {
           var res = await fetch('/api/v1/orders?q=' + q + '&status=' + st, { headers: apiHeaders() });
           var data = await res.json();
           if (res.status === 401) {
+            stopOrdersDeltaPolling();
             saveSession(null);
             syncOrdersModalView();
             return;
           }
           if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          if (data.latest_seq !== undefined) {
+            lastDeltaSeq = Math.max(lastDeltaSeq, Number(data.latest_seq || 0));
+            deltaInitialized = true;
+          }
           ordersCache = data.orders || [];
-          stEl.textContent = 'Hiển thị ' + ordersCache.length + ' đơn hàng đồng bộ từ Server.';
+          stEl.textContent = opts.statusMsg || ('Hiển thị ' + ordersCache.length + ' đơn hàng đồng bộ từ Server.');
           renderOrdersList();
         } catch (err) {
-          stEl.textContent = 'Lỗi tải danh sách: ' + (err && err.message ? err.message : String(err));
+          if (!opts.silent) {
+            stEl.textContent = 'Lỗi tải danh sách: ' + (err && err.message ? err.message : String(err));
+          }
         }
+      }
+
+      function workflowProgressBadgeHtml(o) {
+        var tot = Number(o.total_units || 0);
+        var done = Number(o.completed_units || 0);
+        var inU = Number(o.warehouse_in_units || 0);
+        var outU = Number(o.warehouse_out_units || 0);
+        var iss = Number(o.open_issue_count || 0);
+        var badges = [];
+        if (iss > 0) {
+          badges.push('<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;background:#fee2e2;color:#b91c1c;">⚠ ' + iss + ' lỗi</span>');
+        }
+        var label = '';
+        var bg = '#f1f5f9';
+        var fg = '#475569';
+        if (o.status === 'cancelled') {
+          label = 'Đã hủy';
+          bg = '#f1f5f9'; fg = '#64748b';
+        } else if (o.status === 'completed' || (tot > 0 && outU >= tot)) {
+          label = tot > 0 ? ('Xuất kho ' + outU + '/' + tot) : 'Hoàn thành';
+          bg = '#dcfce7'; fg = '#15803d';
+        } else if (tot > 0 && outU > 0) {
+          label = 'Xuất kho ' + outU + '/' + tot;
+          bg = '#dcfce7'; fg = '#15803d';
+        } else if (tot > 0 && inU >= tot) {
+          label = 'Nhập kho ' + inU + '/' + tot;
+          bg = '#dcfce7'; fg = '#15803d';
+        } else if (tot > 0) {
+          label = 'SX ' + done + '/' + tot + ' cánh';
+          bg = '#dbeafe'; fg = '#1d4ed8';
+        } else if (o.tech_prepared_at) {
+          label = 'KT đã duyệt';
+          bg = '#dbeafe'; fg = '#1d4ed8';
+        } else if (o.sale_confirmed_at) {
+          label = 'Chờ KT QR';
+          bg = '#fef3c7'; fg = '#b45309';
+        } else {
+          label = 'Chờ Sale XN';
+          bg = '#f1f5f9'; fg = '#475569';
+        }
+        badges.push('<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;background:' + bg + ';color:' + fg + ';">' + escapeHtml(label) + '</span>');
+        return badges.join('');
+      }
+
+      async function pollOrdersDelta(force) {
+        if (!session || !session.proof || deltaInFlight) return;
+        if (document.hidden && !force) return;
+        deltaInFlight = true;
+        try {
+          if (!deltaInitialized) {
+            var bootRes = await fetch('/api/v1/workflow/delta?bootstrap=1', { headers: apiHeaders() });
+            if (bootRes.ok) {
+              var bootData = await bootRes.json();
+              if (bootData && bootData.ok) {
+                lastDeltaSeq = Math.max(lastDeltaSeq, Number(bootData.latest_seq || 0));
+                deltaInitialized = true;
+              }
+            }
+            return;
+          }
+          var res = await fetch('/api/v1/workflow/delta?since=' + lastDeltaSeq, { headers: apiHeaders() });
+          if (!res.ok) return;
+          var data = await res.json();
+          if (!data || !data.ok) return;
+          lastDeltaSeq = Math.max(lastDeltaSeq, Number(data.latest_seq || 0));
+          var evs = data.events || [];
+          if (evs.length > 0) {
+            var lastEv = evs[evs.length - 1];
+            var tsLabel = (lastEv.created_at || '').slice(11, 19);
+            var statusMsg = 'Đồng bộ lúc ' + (tsLabel || 'vừa xong') + ': ' + (lastEv.summary || lastEv.event_type);
+            await fetchOrdersList({ silent: true, statusMsg: statusMsg });
+            if (editingOrderId && evs.some(function (e) { return Number(e.order_id) === Number(editingOrderId) && e.event_type === 'order.deleted'; })) {
+              setEditOrderMode(null);
+              setStatus('Đơn hàng đang mở vừa bị xóa trên hệ thống.', true);
+            }
+          }
+        } catch (e) {
+        } finally {
+          deltaInFlight = false;
+        }
+      }
+
+      function startOrdersDeltaPolling() {
+        if (!session || !session.proof) return;
+        if (ordersPollTimer) clearInterval(ordersPollTimer);
+        ordersPollTimer = setInterval(function () { pollOrdersDelta(false); }, 3000);
+        if (!window.__mnOrdersVisBound) {
+          window.__mnOrdersVisBound = true;
+          document.addEventListener('visibilitychange', function () {
+            if (!document.hidden && session && session.proof) pollOrdersDelta(true);
+          });
+        }
+      }
+
+      function stopOrdersDeltaPolling() {
+        if (ordersPollTimer) { clearInterval(ordersPollTimer); ordersPollTimer = null; }
+        deltaInitialized = false;
+        lastDeltaSeq = 0;
+      }
+
+      function canCreateOrders() {
+        if (!session) return true;
+        if (session.access && typeof session.access.orders_create === 'boolean') {
+          return session.access.orders_create;
+        }
+        var r = String(session.role || '').toLowerCase();
+        if (r === 'viewer') return false;
+        if (r === 'super_admin' || r === 'production_manager' || r === 'dealer_admin' || r === 'sale' || r === 'technician') return true;
+        var perms = Array.isArray(session.permissions) ? session.permissions : [];
+        return perms.indexOf('orders.create') !== -1 || perms.indexOf('orders.manage') !== -1;
+      }
+
+      function canManageOrders() {
+        if (!session) return false;
+        if (session.access && typeof session.access.orders_manage === 'boolean') {
+          return session.access.orders_manage;
+        }
+        var r = String(session.role || '').toLowerCase();
+        if (r === 'super_admin' || r === 'production_manager' || r === 'dealer_admin' || r === 'sale') return true;
+        var perms = Array.isArray(session.permissions) ? session.permissions : [];
+        return perms.indexOf('orders.manage') !== -1;
+      }
+
+      function syncReadOnlyViewerUi() {
+        var banner = byId('viewerReadOnlyBanner');
+        var submitBtn = byId('submitOrderBtn');
+        var clearBtn = byId('clearRowsBtn');
+        var readOnly = !!(session && !canCreateOrders());
+        if (banner) {
+          if (readOnly) {
+            banner.style.display = 'block';
+            banner.textContent = '👁 Chế độ Chỉ Xem (' + (session.account_id || 'viewer') + ') — Tài khoản này chưa được Admin cấp quyền tạo/sửa đơn. Chỉ có thể xem danh sách đơn và in phiếu.';
+          } else {
+            banner.style.display = 'none';
+            banner.textContent = '';
+          }
+        }
+        if (submitBtn) submitBtn.disabled = readOnly;
+        if (clearBtn) clearBtn.disabled = readOnly;
+      }
+
+      async function refreshAccountPermissions() {
+        if (!session || !session.proof) return;
+        try {
+          var res = await fetch('/api/v1/workflow/me', { headers: apiHeaders() });
+          if (res.status === 401 || res.status === 403) {
+            stopOrdersDeltaPolling();
+            saveSession(null);
+            return;
+          }
+          var data = await res.json();
+          if (res.ok && data && data.ok && data.actor) {
+            session.role = data.actor.role_code || session.role;
+            session.permissions = data.actor.permissions || [];
+            session.allowed_stages = data.actor.allowed_stages || [];
+            session.access = data.actor.access || null;
+            session.full_name = data.actor.full_name || session.full_name;
+            saveSession(session);
+          }
+        } catch (e) {}
       }
 
       function renderOrdersList() {
@@ -2787,6 +3033,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
           box.innerHTML = '<div class="note">Chưa có đơn hàng nào khớp bộ lọc.</div>';
           return;
         }
+        var allowManage = canManageOrders();
         var html = '';
         for (var i = 0; i < ordersCache.length; i++) {
           var o = ordersCache[i];
@@ -2798,15 +3045,21 @@ export const ORDER_HTML = `<!DOCTYPE html>
           }
           var sumBo = (o.items || []).reduce(function (acc, it) { return acc + (Number(it.qty) || 0); }, 0);
           var amtPart = Number(o.total_amount) > 0 ? (' · ' + formatVnd(o.total_amount)) : '';
+          var statusCtrlHtml = allowManage
+            ? '<select class="ctrl" style="width:130px;height:32px;font-size:12px;" data-status-order="' + o.id + '">' + opts + '</select>'
+            : '<span class="note" style="padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:11.5px;font-weight:700;">' + escapeHtml(STATUS_LABELS[o.status] || o.status) + '</span>';
+          var delBtnHtml = allowManage
+            ? '<button type="button" class="mini-btn" style="height:32px;color:var(--alert);" data-delete-order="' + o.id + '">Xóa</button>'
+            : '';
           html += '<div class="order-list-item">' +
             '<div>' +
-              '<div class="order-item-title">' + escapeHtml(o.order_code) + ' &mdash; ' + escapeHtml(o.project_name) + '</div>' +
+              '<div class="order-item-title">' + escapeHtml(o.order_code) + ' &mdash; ' + escapeHtml(o.project_name) + workflowProgressBadgeHtml(o) + '</div>' +
               '<div class="order-item-sub">Khách: <strong>' + escapeHtml(o.customer_name) + '</strong> · SĐT: ' + escapeHtml(o.customer_phone) + ' · ' + (o.items ? o.items.length : 0) + ' dòng · <strong>' + sumBo + ' bộ</strong>' + amtPart + '</div>' +
             '</div>' +
             '<div class="order-item-right">' +
-              '<select class="ctrl" style="width:130px;height:32px;font-size:12px;" data-status-order="' + o.id + '">' + opts + '</select>' +
+              statusCtrlHtml +
               '<button type="button" class="mini-btn" style="height:32px;" data-load-order="' + o.id + '">Nạp vào phiếu</button>' +
-              '<button type="button" class="mini-btn" style="height:32px;color:var(--alert);" data-delete-order="' + o.id + '">Xóa</button>' +
+              delBtnHtml +
             '</div>' +
           '</div>';
         }
@@ -2834,6 +3087,11 @@ export const ORDER_HTML = `<!DOCTYPE html>
       try { savedTheme = localStorage.getItem(THEME_KEY) || ''; } catch (e) {}
       applyTheme(savedTheme === 'dark');
       updateAuthBadge();
+      syncReadOnlyViewerUi();
+      if (session && session.proof) {
+        refreshAccountPermissions();
+        startOrdersDeltaPolling();
+      }
       syncEditorControlsState();
       updateEditorLivePreview();
       renderSheetTable();
@@ -2862,7 +3120,19 @@ export const ORDER_HTML = `<!DOCTYPE html>
         setStatus('Đã khôi phục thông số kỹ thuật mặc định xưởng (27 / 7 / 10 / 4 / 4).', false);
       });
 
-      ['edDoorCode', 'edOpenW', 'edOpenH', 'edWallT', 'edQty', 'edColorCode', 'edLockType', 'edOverrideLong', 'edOverrideShort'].forEach(function (id) {
+      byId('edDoorCode').addEventListener('input', function () {
+        if (!doorTypeTouched && byId('edDoorType')) {
+          byId('edDoorType').value = inferDoorType(byId('edDoorCode').value);
+        }
+        updateEditorLivePreview();
+      });
+      if (byId('edDoorType')) {
+        byId('edDoorType').addEventListener('change', function () {
+          doorTypeTouched = true;
+          updateEditorLivePreview();
+        });
+      }
+      ['edOpenW', 'edOpenH', 'edWallT', 'edQty', 'edColorCode', 'edLockType', 'edOverrideLong', 'edOverrideShort'].forEach(function (id) {
         byId(id).addEventListener('input', updateEditorLivePreview);
       });
       byId('edOpenDir').addEventListener('change', updateEditorLivePreview);
@@ -2954,6 +3224,8 @@ export const ORDER_HTML = `<!DOCTYPE html>
         var found = DOOR_CATALOG.find(function (d) { return d.code === code; });
         if (found) {
           byId('edDoorCode').value = found.code;
+          if (byId('edDoorType')) byId('edDoorType').value = inferDoorType(found.code);
+          doorTypeTouched = false;
           if (numOrDef(byId('edQty').value, 0) <= 0) byId('edQty').value = '1';
           updateEditorLivePreview();
           closeModal('doorModal');
@@ -2990,6 +3262,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
       byId('ordersSearch').addEventListener('input', fetchOrdersList);
       byId('ordersStatusFilter').addEventListener('change', fetchOrdersList);
       byId('logoutBtn').addEventListener('click', function () {
+        stopOrdersDeltaPolling();
         if (session && session.account_id) {
           fetch('/api/v1/auth/logout', {
             method: 'POST',
@@ -3036,6 +3309,7 @@ export const ORDER_HTML = `<!DOCTYPE html>
             rows = (found.items || []).map(function (it) {
               return {
                 door_code: it.door_code,
+                door_type: (it.door_type === 'flat' || it.door_type === 'cnc') ? it.door_type : inferDoorType(it.door_code || ''),
                 qty: it.qty,
                 unit: it.unit || 'Bộ',
                 line_total: Number(it.line_total || 0),
