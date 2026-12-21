@@ -1450,7 +1450,7 @@ ${renderPinnedTopNav('orders')}
           </div>
           <div class="field-group">
             <label class="field-lbl" for="frameTypeNote">Lo&#7841;i khung bao (ghi ch&uacute;)</label>
-            <input class="field-ctrl" id="frameTypeNote" type="text" placeholder="Khung 100 / 120 / 202" />
+            <input class="field-ctrl" id="frameTypeNote" type="text" placeholder="Khung 100 / 122 / 160 / 202" />
           </div>
           <div class="field-group">
             <label class="field-lbl" for="orderNote">Ghi ch&uacute; &#273;&#417;n h&agrave;ng</label>
@@ -1520,9 +1520,9 @@ ${renderPinnedTopNav('orders')}
         </div>
         <div class="editor-grid">
           <div class="field-group">
-            <label class="field-lbl" for="edDoorCode">T&ecirc;n s&#7843;n ph&#7849;m (M&#7851;u c&#7917;a 2027)</label>
+            <label class="field-lbl" for="edDoorCode">T&ecirc;n s&#7843;n ph&#7849;m (M&atilde; c&#7917;a 2027)</label>
             <div class="field-inline-pick">
-              <input class="field-ctrl" id="edDoorCode" type="text" list="doorCatalogList" placeholder="VD: C&#7917;a ph&#7859;ng..." />
+              <input class="field-ctrl" id="edDoorCode" type="text" list="doorCatalogList" placeholder="VD: W1-100-7502200-W06" />
               <button type="button" class="pick-tag-btn" id="edPickDoorBtn">M&#7851;u 2027</button>
             </div>
           </div>
@@ -1552,9 +1552,9 @@ ${renderPinnedTopNav('orders')}
         </div>
         <div class="editor-grid-sub">
           <div class="field-group">
-            <label class="field-lbl" for="edColorCode">M&atilde; m&agrave;u (Hinoki 2027)</label>
+            <label class="field-lbl" for="edColorCode">M&atilde; m&agrave;u (B&#7843;ng 2.3)</label>
             <div class="field-inline-pick">
-              <input class="field-ctrl" id="edColorCode" type="text" list="colorCatalogList" placeholder="VD: CH07 - W20" />
+              <input class="field-ctrl" id="edColorCode" type="text" list="colorCatalogList" placeholder="VD: T05, W06, CHERRY" />
               <button type="button" class="pick-tag-btn" id="edPickColorBtn"><span class="mini-swatch" id="edColorSwatch"></span>M&agrave;u</button>
             </div>
           </div>
@@ -1809,7 +1809,7 @@ ${renderPinnedTopNav('orders')}
       <div class="modal-split">
         <div class="modal-sidebar" id="doorCategoryList"></div>
         <div class="modal-main">
-          <input class="ctrl" id="doorSearch" type="text" placeholder="T&igrave;m t&ecirc;n m&#7851;u ho&#7863;c ki&#7875;u d&aacute;ng (VD: C&#7917;a ph&#7859;ng, n&#7865;p kim lo&#7841;i, h&uacute;t hu&#7923;nh, v&ograve;m cung)..." />
+          <input class="ctrl" id="doorSearch" type="text" placeholder="T&igrave;m m&atilde; ho&#7863;c t&ecirc;n m&#7851;u (VD: W1, T03, F1, ph&#7859;ng, k&iacute;nh, v&ograve;m, hu&#7923;nh)..." />
           <div class="door-grid" id="doorGrid"></div>
         </div>
       </div>
@@ -1820,13 +1820,13 @@ ${renderPinnedTopNav('orders')}
   <div class="modal-backdrop" id="colorModal" aria-hidden="true">
     <div class="modal-card">
       <div class="modal-head">
-        <h2 class="modal-title">B&#7843;ng M&agrave;u V&acirc;n G&#7895; Hinoki &mdash; Catalogue 2027 (CH05 &rarr; CH15)</h2>
+        <h2 class="modal-title">B&#7843;ng M&atilde; M&agrave;u 2.3 (27 M&atilde; Chu&#7849;n)</h2>
         <button type="button" class="modal-close" data-close="colorModal">&times;</button>
       </div>
       <div class="modal-split">
         <div class="modal-sidebar" id="colorGroupList"></div>
         <div class="modal-main">
-          <input class="ctrl" id="colorSearch" type="text" placeholder="T&igrave;m m&atilde; m&agrave;u (VD: CH07, W20, CH13, W43, s&#7891;i, &oacute;c ch&oacute;)..." />
+          <input class="ctrl" id="colorSearch" type="text" placeholder="T&igrave;m m&atilde; m&agrave;u (VD: T05, S12, W06, DC02, CHERRY, GREY, BLACK)..." />
           <div class="swatch-grid" id="colorGrid"></div>
         </div>
       </div>
@@ -1893,70 +1893,53 @@ ${renderPinnedTopNav('orders')}
       var SHARED_HWID_KEY = 'chinhuei_web_hwid_v1';
 
       var DOOR_CATALOG = [
-        { code: 'Cửa phẳng', cat: 'Cửa phẳng', desc: 'Flush Door — Cánh phẳng trơn tối giản (tr. 06–11)', kind: 'flat' },
-        { code: 'Cửa nẹp kim loại 1 sọc', cat: 'Cửa nẹp kim loại', desc: '1 sọc kim loại dọc bên tay khóa (tr. 14)', kind: 'metal1' },
-        { code: 'Cửa nẹp kim loại 2 sọc', cat: 'Cửa nẹp kim loại', desc: '2 sọc kim loại dọc song song (tr. 15)', kind: 'metal2' },
-        { code: 'Cửa nẹp kim loại 3 sọc (3 sọc dọc)', cat: 'Cửa nẹp kim loại', desc: '3 sọc kim loại dọc song song (tr. 16)', kind: 'metal3v' },
-        { code: 'Cửa nẹp kim loại 3 sọc (1 dọc 2 ngang)', cat: 'Cửa nẹp kim loại', desc: '1 sọc dọc + 2 sọc ngang kẹp tay khóa (tr. 17)', kind: 'metal3h' },
-        { code: 'Cửa phẳng ô kính dài (150×1650)', cat: 'Cửa phẳng ô kính', desc: 'Long Glass — Ô kính dài lấy sáng (tr. 20–21)', kind: 'glass_long' },
-        { code: 'Cửa phẳng ô kính nhỏ (150×400)', cat: 'Cửa phẳng ô kính', desc: 'Small Glass — Ô kính nhỏ phía trên (tr. 22–23)', kind: 'glass_small' },
-        { code: 'Cửa phẳng có lá sách 30×30', cat: 'Cửa phẳng ô kính', desc: 'Ô thông gió / lá sách 30×30', kind: 'louver' },
-        { code: 'Cửa phẳng nẹp chỉ nổi 1 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'Raised Molding — Phào chỉ nổi 1 ô lớn (tr. 26–27)', kind: 'mold1' },
-        { code: 'Cửa phẳng nẹp chỉ nổi 2 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'Raised Molding — Phào chỉ nổi 2 ô (tr. 28–29)', kind: 'mold2' },
-        { code: 'Cửa phẳng nẹp chỉ nổi 3 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'Raised Molding — Phào chỉ nổi 3 ô (tr. 30–31)', kind: 'mold3' },
-        { code: 'Cửa phẳng hút huỳnh (Huỳnh vòm 2 ô)', cat: 'Cửa phẳng hút huỳnh', desc: 'Huỳnh âm vòm trên + ô vuông dưới (tr. 34–35)', kind: 'emboss_arch2' },
-        { code: 'Cửa phẳng hút huỳnh (Huỳnh vòm 1 ô)', cat: 'Cửa phẳng hút huỳnh', desc: 'Huỳnh âm vòm lượn 1 ô lớn (tr. 36–37)', kind: 'emboss_arch1' },
-        { code: 'Cửa phẳng hút huỳnh (Huỳnh vuông 2 ô)', cat: 'Cửa phẳng hút huỳnh', desc: 'Huỳnh âm vuông 2 ô cân đối (tr. 38–39)', kind: 'emboss_rect2' },
-        { code: 'Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)', cat: 'Cửa phẳng hút huỳnh', desc: 'Huỳnh âm cổ điển 6 ô 2×3 (tr. 40–41)', kind: 'emboss_6' },
-        { code: 'Cửa vòm cung', cat: 'Cửa vòm cung', desc: 'Arched Door — Cửa vòm cung phẳng (tr. 42–45)', kind: 'arch_flat' },
-        { code: 'Cửa vòm cung có kính', cat: 'Cửa vòm cung', desc: 'Cửa vòm cung kết hợp ô kính', kind: 'arch_glass' },
-        { code: 'ThuVienCanh-001', cat: 'Thư viện ChinHuei', desc: 'Mẫu CNC chuẩn ChinHuei #001', kind: 'panel2' },
-        { code: 'ThuVienCanh-002', cat: 'Thư viện ChinHuei', desc: 'Mẫu CNC chuẩn ChinHuei #002', kind: 'line3' },
-        { code: 'ThuVienCanh-003', cat: 'Thư viện ChinHuei', desc: 'Mẫu CNC chuẩn ChinHuei #003', kind: 'panel4' },
-        { code: 'ThuVienCanh-005', cat: 'Thư viện ChinHuei', desc: 'Mẫu CNC chuẩn ChinHuei #005', kind: 'line5' },
-        { code: 'ThuVienCanh-008', cat: 'Thư viện ChinHuei', desc: 'Mẫu soi ô kính ChinHuei #008', kind: 'glass' },
-        { code: 'ThuVienCanh-015', cat: 'Thư viện ChinHuei', desc: 'Mẫu cửa vòm ChinHuei #015', kind: 'arch_flat' },
-        { code: 'ThuVienCanh-027', cat: 'Thư viện ChinHuei', desc: 'Mẫu soi phào nổi #027', kind: 'mold1' },
-        { code: 'ThuVienCanh-042', cat: 'Thư viện ChinHuei', desc: 'Mẫu cửa lá sách #042', kind: 'louver' },
-        { code: 'ThuVienCanh-043', cat: 'Thư viện ChinHuei', desc: 'Mẫu CNC hiện đại #043', kind: 'line3' }
+        { code: 'W1', name: 'Cửa phẳng', cat: 'Cửa phẳng', desc: 'W1 · Cánh phẳng trơn tối giản (tr. 06–11)', kind: 'flat' },
+        { code: 'T01', name: 'Cửa phẳng nẹp kim loại 1 sọc', cat: 'Cửa nẹp kim loại', desc: 'T01 · 1 sọc kim loại dọc bên tay khóa (tr. 14)', kind: 'metal1' },
+        { code: 'T02', name: 'Cửa phẳng nẹp kim loại 2 sọc', cat: 'Cửa nẹp kim loại', desc: 'T02 · 2 sọc kim loại dọc song song (tr. 15)', kind: 'metal2' },
+        { code: 'T03', name: 'Cửa phẳng nẹp kim loại 3 sọc (3 sọc dọc)', cat: 'Cửa nẹp kim loại', desc: 'T03 · 3 sọc kim loại dọc song song (tr. 16)', kind: 'metal3v' },
+        { code: 'T04', name: 'Cửa phẳng nẹp kim loại 3 sọc (1 dọc 2 ngang)', cat: 'Cửa nẹp kim loại', desc: 'T04 · 1 sọc dọc + 2 sọc ngang kẹp tay khóa (tr. 15, 17)', kind: 'metal3h' },
+        { code: 'C1', name: 'Cửa phẳng ô kính nhỏ (150×400)', cat: 'Cửa phẳng ô kính', desc: 'C1 · Ô kính nhỏ 150×400mm phía trên (tr. 22–23)', kind: 'glass_small' },
+        { code: 'C2', name: 'Cửa phẳng ô kính lớn (150×1650)', cat: 'Cửa phẳng ô kính', desc: 'C2 · Ô kính dài 150×1650mm lấy sáng (tr. 20–21)', kind: 'glass_long' },
+        { code: 'LS1', name: 'Cửa phẳng có lá sách 30×30', cat: 'Cửa phẳng ô kính', desc: 'LS1 · Ô thông gió / lá sách 30×30 (tr. 05)', kind: 'louver' },
+        { code: 'E1', name: 'Cửa phẳng nẹp chỉ nổi 1 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'E1 · Phào chỉ nổi 1 ô lớn (tr. 26–27)', kind: 'mold1' },
+        { code: 'E2', name: 'Cửa phẳng nẹp chỉ nổi 2 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'E2 · Phào chỉ nổi 2 ô (tr. 28–29)', kind: 'mold2' },
+        { code: 'E3', name: 'Cửa phẳng nẹp chỉ nổi 3 ô', cat: 'Cửa phẳng nẹp chỉ nổi', desc: 'E3 · Phào chỉ nổi 3 ô (tr. 30–31)', kind: 'mold3' },
+        { code: 'F1', name: 'Cửa hút huỳnh (Huỳnh vòm 2 ô)', cat: 'Cửa hút huỳnh', desc: 'F1 · Huỳnh âm vòm trên + vuông dưới (tr. 34–35)', kind: 'emboss_arch2' },
+        { code: 'F2', name: 'Cửa hút huỳnh (Huỳnh vòm 1 ô)', cat: 'Cửa hút huỳnh', desc: 'F2 · Huỳnh âm vòm lượn 1 ô lớn (tr. 36–37)', kind: 'emboss_arch1' },
+        { code: 'F3', name: 'Cửa hút huỳnh (Huỳnh vuông 2 ô)', cat: 'Cửa hút huỳnh', desc: 'F3 · Huỳnh âm vuông 2 ô cân đối (tr. 38–39)', kind: 'emboss_rect2' },
+        { code: 'F4', name: 'Cửa hút huỳnh (Huỳnh cổ điển 6 ô)', cat: 'Cửa hút huỳnh', desc: 'F4 · Huỳnh âm cổ điển 6 ô 2×3 (tr. 40–41)', kind: 'emboss_6' },
+        { code: 'V1', name: 'Cửa vòm phẳng', cat: 'Cửa vòm cung', desc: 'V1 · Cửa vòm cung phẳng (tr. 42–45)', kind: 'arch_flat' },
+        { code: 'V2', name: 'Cửa vòm phẳng có kính', cat: 'Cửa vòm cung', desc: 'V2 · Cửa vòm cung kết hợp ô kính', kind: 'arch_glass' }
       ];
 
       var COLOR_CATALOG = [
-        { code: 'CH05 - W06', name: 'Vân gỗ tự nhiên ấm (W06)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#98765a,#8f6e54)' },
-        { code: 'CH06 - W18', name: 'Nâu óc chó đậm (W18)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#563823,#4c311e)' },
-        { code: 'CH07 - W20', name: 'Nâu cà phê tối (W20)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#4a342a,#3f2e26)' },
-        { code: 'CH08 - W23', name: 'Vàng sồi sáng (W23)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#b5966b,#ad8e64)' },
-        { code: 'CH09 - W24', name: 'Vàng gỗ tự nhiên nhạt (W24)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#b69369,#ac8a64)' },
-        { code: 'CH10 - W36', name: 'Nâu gỗ trầm (W36)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#644938,#573f30)' },
-        { code: 'CH11 - W39', name: 'Vàng nâu mật ong (W39)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#a8865d,#9d7d56)' },
-        { code: 'CH12 - W40', name: 'Nâu đỏ gỗ ấm (W40)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#845e40,#7d583c)' },
-        { code: 'CH13 - W43', name: 'Nâu sáng trung tính (W43)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#9a7e5d,#957959)' },
-        { code: 'CH14 - W45', name: 'Vàng cam gỗ ấm (W45)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#9a714a,#976d47)' },
-        { code: 'CH15 - W71', name: 'Xám nâu vân sồi (W71)', group: 'Bảng màu Hinoki 2027', bg: 'linear-gradient(135deg,#937e61,#8d765b)' },
-        { code: 'CH-W01', name: 'Óc chó Bắc Mỹ', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#5a3a24,#3b2415)' },
-        { code: 'CH-W02', name: 'Gỗ Sồi Nga', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#c9a574,#a67f4f)' },
-        { code: 'CH-W03', name: 'Gõ Đỏ Nam Phi', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#8d3f22,#622813)' },
-        { code: 'CH-W04', name: 'Teak Vàng Ấm', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#b57b3c,#855521)' },
-        { code: 'CH-W05', name: 'Tần Bì Khói', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#8c8276,#655d53)' },
-        { code: 'CH-W06', name: 'Lim Xám Hiện Đại', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#665d55,#463f38)' },
-        { code: 'CH-W07', name: 'Hương Đá', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#783121,#521e13)' },
-        { code: 'CH-W08', name: 'Sồi Trắng Bắc Âu', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#dfd3be,#c4b59b)' },
-        { code: 'CH-W09', name: 'Thông Tự Nhiên', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#d3ab74,#b0864e)' },
-        { code: 'CH-W10', name: 'Xoan Đào', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#99492e,#6d301c)' },
-        { code: 'CH-W11', name: 'Cẩm Lai Đậm', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#4d2318,#31130c)' },
-        { code: 'CH-W12', name: 'Gỗ Mun Đen', group: 'Vân gỗ khác', bg: 'linear-gradient(135deg,#2c2927,#171514)' },
-        { code: 'CH-S01', name: 'Trắng Sứ Ngọc', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#ffffff,#ece9e1)' },
-        { code: 'CH-S02', name: 'Kem Sữa Warm', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#f3ead8,#dfd1b7)' },
-        { code: 'CH-S03', name: 'Ghi Sáng Urban', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#cfd4d9,#aeb5bc)' },
-        { code: 'CH-S04', name: 'Xám Xi Măng', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#8d9399,#6d7379)' },
-        { code: 'CH-S05', name: 'Than Chì Charcoal', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#3b4046,#25282c)' },
-        { code: 'CH-S06', name: 'Đen Nhám Matte', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#202124,#0d0d0f)' },
-        { code: 'CH-S07', name: 'Xanh Sage Nhạt', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#95a694,#768775)' },
-        { code: 'CH-S08', name: 'Xanh Navy ChinHuei', group: 'Đơn sắc', bg: 'linear-gradient(135deg,#33449c,#202d6e)' },
-        { code: 'CH-M01', name: 'Vàng Champagne', group: 'Ánh kim & Đặc biệt', bg: 'linear-gradient(135deg,#e2c47c,#b48b39)' },
-        { code: 'CH-M02', name: 'Đồng Ánh Kim', group: 'Ánh kim & Đặc biệt', bg: 'linear-gradient(135deg,#b57f55,#7b4e2b)' },
-        { code: 'CH-M03', name: 'Bạc Titan Xước', group: 'Ánh kim & Đặc biệt', bg: 'linear-gradient(135deg,#c9cdd1,#8e949b)' },
-        { code: 'CH-M04', name: 'Vân Đá Marble Trắng', group: 'Ánh kim & Đặc biệt', bg: 'linear-gradient(135deg,#f5f5f5,#d7d9dc)' }
+        { code: 'T05', name: 'T05', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#f2efe8,#e5dfd3)' },
+        { code: 'S12', name: 'S12', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#d4d6da,#b8bcc2)' },
+        { code: 'S15', name: 'S15', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#a8adb4,#8d939b)' },
+        { code: 'W06', name: 'W06', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#98765a,#8f6e54)' },
+        { code: 'W18', name: 'W18', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#563823,#4c311e)' },
+        { code: 'W20', name: 'W20', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#4a342a,#3f2e26)' },
+        { code: 'W23', name: 'W23', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#b5966b,#ad8e64)' },
+        { code: 'W24', name: 'W24', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#b69369,#ac8a64)' },
+        { code: 'W36', name: 'W36', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#644938,#573f30)' },
+        { code: 'W39', name: 'W39', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#a8865d,#9d7d56)' },
+        { code: 'W40', name: 'W40', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#845e40,#7d583c)' },
+        { code: 'W43', name: 'W43', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#9a7e5d,#957959)' },
+        { code: 'W45', name: 'W45', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#9a714a,#976d47)' },
+        { code: 'W71', name: 'W71', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#937e61,#8d765b)' },
+        { code: 'DW06', name: 'DW06', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#8e6c50,#72533a)' },
+        { code: 'DY01', name: 'DY01', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#ccb286,#b29768)' },
+        { code: 'DY02', name: 'DY02', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#bc9e70,#a08253)' },
+        { code: 'DY06', name: 'DY06', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#a4845c,#866843)' },
+        { code: 'DC02', name: 'DC02', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#8a7a6c,#6e5f53)' },
+        { code: 'DC03', name: 'DC03', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#6e6056,#554941)' },
+        { code: 'DB01', name: 'DB01', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#805c42,#65452e)' },
+        { code: 'DB02', name: 'DB02', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#6c4c36,#523826)' },
+        { code: 'DB03', name: 'DB03', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#583c2a,#40291b)' },
+        { code: 'DB05', name: 'DB05', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#442e22,#2d1d14)' },
+        { code: 'CHERRY', name: 'CHERRY', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#94442e,#6f2d1c)' },
+        { code: 'GREY', name: 'GREY', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#80868c,#62686e)' },
+        { code: 'BLACK', name: 'BLACK', group: 'Bảng 2.3 Mã màu', bg: 'linear-gradient(135deg,#222428,#0d0e10)' }
       ];
 
       var STATUS_LABELS = {
@@ -1966,13 +1949,75 @@ ${renderPinnedTopNav('orders')}
         cancelled: 'Đã hủy'
       };
 
+      var HINOKI_COLOR_MAP = { CH05: 'W06', CH06: 'W18', CH07: 'W20', CH08: 'W23', CH09: 'W24', CH10: 'W36', CH11: 'W39', CH12: 'W40', CH13: 'W43', CH14: 'W45', CH15: 'W71' };
+      var LEGACY_STYLE_MAP = { T03A: 'T03', T03B: 'T04', F1A: 'F1', F1B: 'F2', F1C: 'F3', F1D: 'F4' };
+
+      function normalizeColorCodeClient(raw) {
+        var t = String(raw || '').trim();
+        if (!t) return '';
+        var up = t.toUpperCase();
+        if (COLOR_CATALOG.some(function (c) { return c.code === up; })) return up;
+        var toks = up.split(/[^A-Z0-9]+/).filter(Boolean);
+        for (var i = 0; i < toks.length; i++) {
+          if (COLOR_CATALOG.some(function (c) { return c.code === toks[i]; })) return toks[i];
+        }
+        for (var j = 0; j < toks.length; j++) {
+          if (HINOKI_COLOR_MAP[toks[j]]) return HINOKI_COLOR_MAP[toks[j]];
+        }
+        return up;
+      }
+
+      function frameFromWallClient(wallT) {
+        if (!isFinite(wallT) || wallT <= 0) return null;
+        if (wallT <= 115) return { num: 100, label: 'Khung 100' };
+        if (wallT <= 145) return { num: 122, label: 'Khung 122' };
+        if (wallT <= 185) return { num: 160, label: 'Khung 160' };
+        if (wallT <= 260) return { num: 202, label: 'Khung 202' };
+        return { num: Math.max(1, Math.round(wallT)), label: 'Đặt riêng' };
+      }
+
+      function extractCatalogStyleCodeClient(raw) {
+        var t = String(raw || '').trim();
+        if (!t) return '';
+        var rawHead = t.split('-')[0].trim().toUpperCase();
+        var head = LEGACY_STYLE_MAP[rawHead] || rawHead;
+        if (DOOR_CATALOG.some(function (d) { return d.code === head; })) return head;
+        var low = t.toLowerCase();
+        var byName = DOOR_CATALOG.find(function (d) { return d.name.toLowerCase() === low; });
+        return byName ? byName.code : '';
+      }
+
+      function syncEditorDoorProductCode() {
+        var el = byId('edDoorCode');
+        if (!el) return;
+        var style = extractCatalogStyleCodeClient(el.value);
+        if (!style) return;
+        var openW = numOrDef(byId('edOpenW').value, 0);
+        var openH = numOrDef(byId('edOpenH').value, 0);
+        var wallT = numOrDef(byId('edWallT').value, 0);
+        var fr = frameFromWallClient(wallT);
+        var col = normalizeColorCodeClient(byId('edColorCode').value);
+        if (fr && openW > 0 && openH > 0) {
+          el.value = style + '-' + fr.num + '-' + Math.round(openW) + Math.round(openH) + (col ? '-' + col : '');
+        } else {
+          el.value = style;
+        }
+        if (!doorTypeTouched && byId('edDoorType')) {
+          byId('edDoorType').value = inferDoorType(el.value);
+        }
+      }
+
       function inferDoorType(doorCode) {
-        var s = String(doorCode || '').toLowerCase()
+        var raw = String(doorCode || '').trim();
+        var style = extractCatalogStyleCodeClient(raw);
+        if (style) return style === 'W1' ? 'flat' : 'cnc';
+        var s = raw.toLowerCase()
           .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
         if (s.indexOf('cnc') !== -1 || s.indexOf('huynh') !== -1 || s.indexOf('hut') !== -1 ||
             s.indexOf('thuvien') !== -1 || s.indexOf('tvc') !== -1 || s.indexOf('vom') !== -1 ||
             s.indexOf('kinh') !== -1 || s.indexOf('la sach') !== -1 || s.indexOf('khac') !== -1 ||
-            s.indexOf('ranh') !== -1) {
+            s.indexOf('ranh') !== -1 || s.indexOf('nep') !== -1 || s.indexOf('soc') !== -1 ||
+            s.indexOf('chi noi') !== -1) {
           return 'cnc';
         }
         if (s.indexOf('phang') !== -1 || s.indexOf('flush') !== -1) return 'flat';
@@ -2071,7 +2116,8 @@ ${renderPinnedTopNav('orders')}
         var leafW = openW > 0 ? Math.max(0, round1(openW - deductW)) : 0;
         var leafH = openH > 0 ? Math.max(0, round1(openH - deductH)) : 0;
         var boardSize = (openW <= 0 || leafW <= 0) ? '' : (leafW <= 720 ? 'Khổ 725' : leafW <= 835 ? 'Khổ 840' : leafW <= 950 ? 'Khổ 960' : 'Ngoại cỡ');
-        var frameType = wallT <= 0 ? '' : (wallT <= 130 ? 'Khung 100' : wallT <= 172 ? 'Khung 120' : wallT <= 260 ? 'Khung 202' : 'Đặt riêng');
+        var fr = frameFromWallClient(wallT);
+        var frameType = fr ? fr.label : '';
         var oOv = optOverride(r.frame_long_override);
         var pOv = optOverride(r.frame_short_override);
         var fLong = oOv !== null ? round1(oOv) : (openH > 0 ? round1(openH - tech.tech_gap + 30) : 0);
@@ -2096,9 +2142,9 @@ ${renderPinnedTopNav('orders')}
       }
 
       function findColorBg(code) {
-        var val = String(code || '').trim();
-        if (!val) return 'linear-gradient(135deg,#e5e7eb,#cbd5e1)';
-        var m = COLOR_CATALOG.find(function (c) { return c.code === val; });
+        var norm = normalizeColorCodeClient(code);
+        if (!norm) return 'linear-gradient(135deg,#e5e7eb,#cbd5e1)';
+        var m = COLOR_CATALOG.find(function (c) { return c.code === norm; });
         return m ? m.bg : 'linear-gradient(135deg,#c7d2fe,#93c5fd)';
       }
 
@@ -2546,9 +2592,8 @@ ${renderPinnedTopNav('orders')}
           'Cửa nẹp kim loại',
           'Cửa phẳng ô kính',
           'Cửa phẳng nẹp chỉ nổi',
-          'Cửa phẳng hút huỳnh',
-          'Cửa vòm cung',
-          'Thư viện ChinHuei'
+          'Cửa hút huỳnh',
+          'Cửa vòm cung'
         ];
         var catHtml = '<div class="side-title">Dòng cửa (Catalogue 2027)</div>';
         for (var c = 0; c < cats.length; c++) {
@@ -2564,14 +2609,14 @@ ${renderPinnedTopNav('orders')}
         var filtered = DOOR_CATALOG.filter(function (d) {
           if (activeDoorCat !== 'Tất cả' && d.cat !== activeDoorCat) return false;
           if (!q) return true;
-          return d.code.toLowerCase().indexOf(q) !== -1 || d.desc.toLowerCase().indexOf(q) !== -1 || d.cat.toLowerCase().indexOf(q) !== -1;
+          return d.code.toLowerCase().indexOf(q) !== -1 || d.name.toLowerCase().indexOf(q) !== -1 || d.desc.toLowerCase().indexOf(q) !== -1 || d.cat.toLowerCase().indexOf(q) !== -1;
         });
         var gridHtml = '';
         for (var i = 0; i < filtered.length; i++) {
           var d = filtered[i];
           gridHtml += '<button type="button" class="door-card" data-pick-door="' + escapeHtml(d.code) + '">' +
             '<div class="door-svg-box">' + doorSvgHtml(d.kind) + '</div>' +
-            '<div class="door-card-code">' + escapeHtml(d.code) + '</div>' +
+            '<div class="door-card-code">' + escapeHtml(d.code + ' — ' + d.name) + '</div>' +
             '<div class="door-card-desc">' + escapeHtml(d.desc) + '</div>' +
           '</button>';
         }
@@ -2579,8 +2624,8 @@ ${renderPinnedTopNav('orders')}
       }
 
       function renderColorModal() {
-        var groups = ['Tất cả', 'Bảng màu Hinoki 2027', 'Vân gỗ khác', 'Đơn sắc', 'Ánh kim & Đặc biệt'];
-        var grpHtml = '<div class="side-title">Nhóm màu phim</div>';
+        var groups = ['Tất cả', 'Bảng 2.3 Mã màu'];
+        var grpHtml = '<div class="side-title">Bảng 2.3 (27 mã màu chuẩn)</div>';
         for (var g = 0; g < groups.length; g++) {
           var name = groups[g];
           var cnt = name === 'Tất cả'
@@ -3069,7 +3114,7 @@ ${renderPinnedTopNav('orders')}
       // Populate Datalists from Catalogs & Wire events
       var dList = byId('doorCatalogList');
       if (dList) {
-        dList.innerHTML = DOOR_CATALOG.map(function (d) { return '<option value="' + escapeHtml(d.code) + '"></option>'; }).join('');
+        dList.innerHTML = DOOR_CATALOG.map(function (d) { return '<option value="' + escapeHtml(d.code) + '" label="' + escapeHtml(d.code + ' — ' + d.name) + '"></option>'; }).join('');
       }
       var cList = byId('colorCatalogList');
       if (cList) {
@@ -3132,7 +3177,13 @@ ${renderPinnedTopNav('orders')}
           updateEditorLivePreview();
         });
       }
-      ['edOpenW', 'edOpenH', 'edWallT', 'edQty', 'edColorCode', 'edLockType', 'edOverrideLong', 'edOverrideShort'].forEach(function (id) {
+      ['edOpenW', 'edOpenH', 'edWallT', 'edColorCode'].forEach(function (id) {
+        byId(id).addEventListener('input', function () {
+          syncEditorDoorProductCode();
+          updateEditorLivePreview();
+        });
+      });
+      ['edQty', 'edLockType', 'edOverrideLong', 'edOverrideShort'].forEach(function (id) {
         byId(id).addEventListener('input', updateEditorLivePreview);
       });
       byId('edOpenDir').addEventListener('change', updateEditorLivePreview);
@@ -3224,13 +3275,14 @@ ${renderPinnedTopNav('orders')}
         var found = DOOR_CATALOG.find(function (d) { return d.code === code; });
         if (found) {
           byId('edDoorCode').value = found.code;
-          if (byId('edDoorType')) byId('edDoorType').value = inferDoorType(found.code);
           doorTypeTouched = false;
+          if (byId('edDoorType')) byId('edDoorType').value = inferDoorType(found.code);
           if (numOrDef(byId('edQty').value, 0) <= 0) byId('edQty').value = '1';
+          syncEditorDoorProductCode();
           updateEditorLivePreview();
           closeModal('doorModal');
           byId('edOpenW').focus();
-          setStatus('Đã chọn mẫu "' + found.code + '" vào khung nhập chi tiết.', false);
+          setStatus('Đã chọn mẫu "' + byId('edDoorCode').value + '" vào khung nhập chi tiết.', false);
         }
       });
 
@@ -3248,6 +3300,7 @@ ${renderPinnedTopNav('orders')}
         selectedColor = COLOR_CATALOG.find(function (c) { return c.code === code; }) || null;
         if (selectedColor) {
           byId('edColorCode').value = selectedColor.code;
+          syncEditorDoorProductCode();
           updateEditorLivePreview();
           setStatus('Đã chọn mã màu "' + selectedColor.code + '" vào khung nhập chi tiết.', false);
         }

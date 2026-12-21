@@ -13,7 +13,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const QR_SVG_JS: &str = include_str!("../assets/qr-svg.js");
+fn qr_svg_js() -> &'static str {
+    crate::obf_secrets::qr_svg_js()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QrLabelSize {
@@ -81,6 +83,7 @@ pub fn build_thermal_qr_labels_html_with_size(
     let init_mm = initial_size.mm();
     let init_tag = initial_size.tag();
     let init_disp = initial_size.display_text();
+    let qr_js = qr_svg_js();
 
     format!(
         r#"<!DOCTYPE html>
@@ -101,43 +104,41 @@ pub fn build_thermal_qr_labels_html_with_size(
     .label {{ background: #fff; border: 1px dashed #94a3b8; overflow: hidden; page-break-after: always; break-after: page; }}
     body[data-size="80x80"] .label {{ width: 80mm; height: 80mm; padding: 2.5mm; }}
     body[data-size="100x100"] .label {{ width: 100mm; height: 100mm; padding: 3mm; }}
-    .frame {{ border: 0.45mm solid #0f172a; border-radius: 1.5mm; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }}
-    .hdr {{ display: flex; justify-content: space-between; align-items: center; gap: 2mm; background: #f8fafc; border-bottom: 0.35mm solid #0f172a; padding: 1.5mm 2.2mm; }}
-    .hdr-ord {{ font-weight: 800; color: #e10009; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-    .seq-badge {{ background: #0f172a; color: #fff; font-weight: 800; padding: 0.6mm 1.8mm; border-radius: 1mm; white-space: nowrap; }}
-    .subhdr {{ border-bottom: 0.3mm solid #cbd5e1; padding: 1.2mm 2.2mm; display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; }}
+    .frame {{ border: 0.45mm solid #0f172a; border-radius: 2mm; background: #fff; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }}
+    .hdr {{ display: flex; justify-content: space-between; align-items: center; gap: 2mm; background: #fff; border-bottom: 0.35mm solid #0f172a; padding: 1.8mm 2.4mm; }}
+    .hdr-ord {{ font-weight: 800; color: #e10009; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.1px; }}
+    .seq-badge {{ background: #0f172a; color: #fff; font-weight: 800; padding: 0.8mm 2.2mm; border-radius: 1.4mm; white-space: nowrap; flex-shrink: 0; }}
+    .subhdr {{ border-bottom: 0.25mm solid #cbd5e1; padding: 1.5mm 2.4mm; display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; background: #fff; }}
     .cust {{ color: #334155; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-    .door {{ font-weight: 800; color: #0f172a; white-space: nowrap; }}
-    .mid {{ flex: 1; display: grid; align-items: center; gap: 2.5mm; padding: 2mm 2.2mm; min-height: 0; }}
-    body[data-size="80x80"] .mid {{ grid-template-columns: 33mm 1fr; }}
-    body[data-size="100x100"] .mid {{ grid-template-columns: 42mm 1fr; }}
-    .qr-box {{ display: flex; flex-direction: column; align-items: center; justify-content: center; }}
-    body[data-size="80x80"] .qr-box svg {{ width: 31mm; height: 31mm; display: block; }}
-    body[data-size="100x100"] .qr-box svg {{ width: 40mm; height: 40mm; display: block; }}
-    .unit-full {{ font-weight: 700; color: #1e3a8a; margin-top: 1mm; text-align: center; word-break: break-all; }}
-    .specs {{ display: flex; flex-direction: column; gap: 1.5mm; min-width: 0; }}
-    .spec-row {{ border-bottom: 0.25mm dashed #cbd5e1; padding-bottom: 0.8mm; }}
-    .spec-lbl {{ color: #64748b; font-weight: 600; display: block; }}
-    .spec-val {{ color: #0f172a; font-weight: 800; word-break: break-word; }}
-    .stages {{ display: grid; grid-template-columns: repeat(6, 1fr); border-top: 0.35mm solid #0f172a; background: #f8fafc; }}
-    .stg {{ text-align: center; font-weight: 700; color: #1e293b; padding: 1.3mm 0.4mm; border-right: 0.25mm solid #cbd5e1; white-space: nowrap; }}
-    .stg:last-child {{ border-right: 0; }}
-    body[data-size="80x80"] .hdr-ord {{ font-size: 9.5pt; }}
-    body[data-size="80x80"] .seq-badge {{ font-size: 9pt; }}
-    body[data-size="80x80"] .cust {{ font-size: 8.5pt; }}
-    body[data-size="80x80"] .door {{ font-size: 10pt; }}
-    body[data-size="80x80"] .unit-full {{ font-size: 7.2pt; }}
-    body[data-size="80x80"] .spec-lbl {{ font-size: 7pt; }}
-    body[data-size="80x80"] .spec-val {{ font-size: 9pt; }}
-    body[data-size="80x80"] .stg {{ font-size: 6.5pt; }}
-    body[data-size="100x100"] .hdr-ord {{ font-size: 11.5pt; }}
-    body[data-size="100x100"] .seq-badge {{ font-size: 11pt; }}
+    .door {{ font-weight: 800; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 48%; text-align: right; }}
+    .mid {{ flex: 1; display: grid; align-items: stretch; gap: 2.8mm; padding: 2.2mm 2.4mm 2.4mm; min-height: 0; background: #fff; }}
+    body[data-size="80x80"] .mid {{ grid-template-columns: 35mm 1fr; }}
+    body[data-size="100x100"] .mid {{ grid-template-columns: 44mm 1fr; }}
+    .qr-box {{ display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; }}
+    .qr-card {{ border: 0.3mm solid #cbd5e1; border-radius: 1.8mm; padding: 1.8mm; background: #fff; display: flex; align-items: center; justify-content: center; width: 100%; }}
+    body[data-size="80x80"] .qr-card svg {{ width: 31mm; height: 31mm; display: block; }}
+    body[data-size="100x100"] .qr-card svg {{ width: 40mm; height: 40mm; display: block; }}
+    .qr-fallback {{ font-size: 7pt; color: #334155; text-align: center; padding: 4mm 1mm; word-break: break-all; }}
+    .unit-full {{ font-weight: 800; color: #1e3a8a; margin-top: 1.8mm; text-align: center; line-height: 1.25; word-break: break-word; overflow-wrap: anywhere; }}
+    .specs {{ display: flex; flex-direction: column; justify-content: space-between; min-width: 0; padding: 0.4mm 0; }}
+    .spec-row {{ border-bottom: 0.25mm dashed #cbd5e1; padding: 0.8mm 0 1.4mm; }}
+    .spec-row:last-child {{ border-bottom: 0; padding-bottom: 0; }}
+    .spec-lbl {{ color: #64748b; font-weight: 600; display: block; margin-bottom: 0.4mm; }}
+    .spec-val {{ color: #0f172a; font-weight: 800; line-height: 1.2; word-break: break-word; }}
+    body[data-size="80x80"] .hdr-ord {{ font-size: 9.2pt; }}
+    body[data-size="80x80"] .seq-badge {{ font-size: 8.8pt; }}
+    body[data-size="80x80"] .cust {{ font-size: 8.4pt; }}
+    body[data-size="80x80"] .door {{ font-size: 9.2pt; }}
+    body[data-size="80x80"] .unit-full {{ font-size: 7.4pt; }}
+    body[data-size="80x80"] .spec-lbl {{ font-size: 7.4pt; }}
+    body[data-size="80x80"] .spec-val {{ font-size: 9.4pt; }}
+    body[data-size="100x100"] .hdr-ord {{ font-size: 11.4pt; }}
+    body[data-size="100x100"] .seq-badge {{ font-size: 10.8pt; }}
     body[data-size="100x100"] .cust {{ font-size: 10pt; }}
-    body[data-size="100x100"] .door {{ font-size: 12.5pt; }}
-    body[data-size="100x100"] .unit-full {{ font-size: 8.5pt; }}
-    body[data-size="100x100"] .spec-lbl {{ font-size: 8.5pt; }}
-    body[data-size="100x100"] .spec-val {{ font-size: 11pt; }}
-    body[data-size="100x100"] .stg {{ font-size: 8pt; }}
+    body[data-size="100x100"] .door {{ font-size: 11.2pt; }}
+    body[data-size="100x100"] .unit-full {{ font-size: 8.8pt; }}
+    body[data-size="100x100"] .spec-lbl {{ font-size: 8.8pt; }}
+    body[data-size="100x100"] .spec-val {{ font-size: 11.6pt; }}
     @media print {{
       body {{ background: #fff; padding: 0; }}
       .toolbar {{ display: none !important; }}
@@ -158,13 +159,26 @@ pub fn build_thermal_qr_labels_html_with_size(
     </div>
   </div>
   <div id="grid" class="grid"></div>
-  <script>{QR_SVG_JS}</script>
+  <script>{qr_js}</script>
   <script>
     (function(){{
       var items = {payload_json};
       var orderTitle = {safe_title_json};
       var grid = document.getElementById('grid');
       function esc(t){{ return String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}
+      function safeQrSvg(qrVal, fallbackVal) {{
+        var raw = String(qrVal || '');
+        if (window.MnQrSvg && typeof window.MnQrSvg.toSvg === 'function') {{
+          try {{ return window.MnQrSvg.toSvg(raw, 240); }} catch (_) {{}}
+          var shortUrl = raw.replace(/([?&])door=[^&]*/i, '').replace(/\?&/, '?').replace(/[?&]$/, '');
+          if (shortUrl && shortUrl !== raw) {{
+            try {{ return window.MnQrSvg.toSvg(shortUrl, 240); }} catch (_) {{}}
+          }}
+          var fb = String(fallbackVal || 'CHINHUEI').slice(0, 120);
+          try {{ return window.MnQrSvg.toSvg(fb, 240); }} catch (_) {{}}
+        }}
+        return '<div class="qr-fallback">' + esc(fallbackVal || raw) + '</div>';
+      }}
       window.__setLabelSize = function(sz){{
         var is100 = (sz === '100x100');
         var mm = is100 ? 100 : 80;
@@ -178,44 +192,18 @@ pub fn build_thermal_qr_labels_html_with_size(
         document.getElementById('btn100').classList.toggle('active', is100);
       }};
       window.__setLabelSize('{init_tag}');
-      function inferDoorType(dc) {{
-        var s = String(dc || '').toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
-        if (s.indexOf('cnc') !== -1 || s.indexOf('huynh') !== -1 || s.indexOf('hut') !== -1 ||
-            s.indexOf('thuvien') !== -1 || s.indexOf('tvc') !== -1 || s.indexOf('vom') !== -1 ||
-            s.indexOf('kinh') !== -1 || s.indexOf('la sach') !== -1 || s.indexOf('khac') !== -1 ||
-            s.indexOf('ranh') !== -1) {{
-          return 'cnc';
-        }}
-        if (s.indexOf('phang') !== -1 || s.indexOf('flush') !== -1) return 'flat';
-        return 'cnc';
-      }}
       grid.innerHTML = items.map(function(it){{
         var qrVal = it.qr_url || it.unit_code || '';
-        var svg = window.MnQrSvg.toSvg(qrVal, 240);
-        var parts = String(it.unit_code || '').split('-');
-        var seqBadge = parts.length >= 2 ? parts.slice(-2).join('-') : (it.unit_code || '');
-        var sheetTag = (it.sheet_no && it.sheet_no > 0) ? (' · Tấm #' + it.sheet_no) : '';
-        var isFlat = inferDoorType(it.door_code || '') === 'flat';
-        var typeBadge = isFlat ? ' [PHẲNG]' : ' [CNC]';
-        var stagesRow = isFlat
-          ? '<div class="stages" style="grid-template-columns:repeat(4,1fr);">' +
-              '<div class="stg">☐ CẮT TẤM</div>' +
-              '<div class="stg">☐ DÁN CẠNH</div>' +
-              '<div class="stg">☐ ĐỤC KHÓA</div>' +
-              '<div class="stg">☐ ĐÓNG HỘP</div>' +
-            '</div>'
-          : '<div class="stages">' +
-              '<div class="stg">☐ CẮT TẤM</div>' +
-              '<div class="stg">☐ DÁN CẠNH</div>' +
-              '<div class="stg">☐ K.KHÓA</div>' +
-              '<div class="stg">☐ CNC</div>' +
-              '<div class="stg">☐ HÚT DA</div>' +
-              '<div class="stg">☐ ĐÓNG HỘP</div>' +
-            '</div>';
+        var unitRaw = String(it.unit_code || '');
+        var unitShort = unitRaw.replace(/\/\d+$/, '');
+        var svg = safeQrSvg(qrVal, unitShort || unitRaw || it.order_code || 'CHINHUEI');
+        var parts = unitRaw.split('-');
+        var seqBadge = parts.length >= 2 ? parts.slice(-2).join('-') : unitRaw;
+        var ordRaw = String(it.order_code || orderTitle || '').trim();
+        var ordDisplay = ordRaw ? (ordRaw.charAt(0) === '#' ? ordRaw : '#' + ordRaw) : '';
         return '<div class="label"><div class="frame">' +
           '<div class="hdr">' +
-            '<div class="hdr-ord">CHIN HUEI · ' + esc(it.order_code || '') + esc(sheetTag) + esc(typeBadge) + '</div>' +
+            '<div class="hdr-ord">CHIN HUEI' + (ordDisplay ? ' · ' + esc(ordDisplay) : '') + '</div>' +
             '<div class="seq-badge">' + esc(seqBadge) + '</div>' +
           '</div>' +
           '<div class="subhdr">' +
@@ -223,15 +211,17 @@ pub fn build_thermal_qr_labels_html_with_size(
             '<div class="door">' + esc(it.door_code || '') + '</div>' +
           '</div>' +
           '<div class="mid">' +
-            '<div class="qr-box">' + svg + '<div class="unit-full">' + esc(it.unit_code || '') + '</div></div>' +
+            '<div class="qr-box">' +
+              '<div class="qr-card">' + svg + '</div>' +
+              '<div class="unit-full">' + esc(unitShort || unitRaw) + '</div>' +
+            '</div>' +
             '<div class="specs">' +
               '<div class="spec-row"><span class="spec-lbl">KT Cánh</span><span class="spec-val">' + esc(it.dims_text || '—') + '</span></div>' +
               '<div class="spec-row"><span class="spec-lbl">Mã màu</span><span class="spec-val">' + esc(it.color_code || '—') + '</span></div>' +
               '<div class="spec-row"><span class="spec-lbl">Hướng mở</span><span class="spec-val">' + esc(it.open_dir || '—') + '</span></div>' +
-              '<div class="spec-row" style="border-bottom:0;"><span class="spec-lbl">Loại khóa</span><span class="spec-val">' + esc(it.lock_type || '—') + '</span></div>' +
+              '<div class="spec-row"><span class="spec-lbl">Loại khóa</span><span class="spec-val">' + esc(it.lock_type || '—') + '</span></div>' +
             '</div>' +
           '</div>' +
-          stagesRow +
         '</div></div>';
       }}).join('');
     }})();
@@ -327,5 +317,39 @@ mod tests {
         assert!(html100.contains("data-size=\"100x100\""));
         assert_eq!(QrLabelSize::from_template_dims(100.0, 100.0), QrLabelSize::Size100x100);
         assert_eq!(QrLabelSize::from_template_dims(80.0, 80.0), QrLabelSize::Size80x80);
+    }
+
+    #[test]
+    fn thermal_qr_html_handles_long_vietnamese_url_and_matches_sample_layout() {
+        let long_door = "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)";
+        let long_url = format!(
+            "https://chinhuei-door-studio.example.workers.dev/m?ord=CH-20261210-088&wing=D02-01%2F03&door={}",
+            "C%E1%BB%ADa%20ph%E1%BA%B3ng%20h%C3%BAt%20hu%E1%BB%B3nh%20%28Hu%E1%BB%B3nh%20c%E1%BB%95%20%C4%91i%E1%BB%83n%206%20%C3%B4%29%20b%E1%BA%A3n%20%C4%91%E1%BA%B7c%20bi%E1%BB%87t%202027"
+        );
+        assert!(long_url.len() > 213, "URL must exceed QR V10-M 213-byte cap");
+        let labels = vec![UnitQrLabel {
+            unit_code: "CH-20261210-088-D02-01/03".into(),
+            qr_url: long_url,
+            order_code: "CH-20261210-088".into(),
+            customer_name: "Anh Minh (Biệt thự Q7)".into(),
+            door_code: long_door.into(),
+            dims_text: "830×2150mm".into(),
+            color_code: "W20 · Vân Gỗ".into(),
+            open_dir: "Mở Trái".into(),
+            lock_type: "Tay gạt điện tử".into(),
+            sheet_no: 1,
+        }];
+        let html = build_thermal_qr_labels_html_with_size(
+            "CH-20261210-088",
+            &labels,
+            QrLabelSize::Size80x80,
+        );
+        assert!(html.contains("function safeQrSvg("));
+        assert!(html.contains("class=\"qr-card\""));
+        assert!(html.contains("ordDisplay"));
+        assert!(html.contains("CH-20261210-088"));
+        assert!(html.contains("unitShort"));
+        assert!(!html.contains("CẮT TẤM"));
+        assert!(!html.contains("stages"));
     }
 }

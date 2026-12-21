@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "order_xlsx.rs"]
-mod order_xlsx;
+pub(crate) mod order_xlsx;
 
 use crate::cloud_sync::CloudSyncState;
 use crate::fonts::{
@@ -42,23 +42,23 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[allow(dead_code)]
 pub const FACTORY_DOOR_PRODUCTS: &[&str] = &[
-    "Cửa phẳng",
-    "Cửa nẹp kim loại 1 sọc",
-    "Cửa nẹp kim loại 2 sọc",
-    "Cửa nẹp kim loại 3 sọc (3 sọc dọc)",
-    "Cửa nẹp kim loại 3 sọc (1 dọc 2 ngang)",
-    "Cửa phẳng ô kính dài (150×1650)",
-    "Cửa phẳng ô kính nhỏ (150×400)",
-    "Cửa phẳng có lá sách 30×30",
-    "Cửa phẳng nẹp chỉ nổi 1 ô",
-    "Cửa phẳng nẹp chỉ nổi 2 ô",
-    "Cửa phẳng nẹp chỉ nổi 3 ô",
-    "Cửa phẳng hút huỳnh (Huỳnh vòm 2 ô)",
-    "Cửa phẳng hút huỳnh (Huỳnh vòm 1 ô)",
-    "Cửa phẳng hút huỳnh (Huỳnh vuông 2 ô)",
-    "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)",
-    "Cửa vòm cung",
-    "Cửa vòm cung có kính",
+    "W1",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "C1",
+    "C2",
+    "LS1",
+    "E1",
+    "E2",
+    "E3",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "V1",
+    "V2",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,7 @@ enum CatalogDoorKind {
 
 struct CatalogDoorEntry {
     code: &'static str,
+    name: &'static str,
     cat: &'static str,
     desc: &'static str,
     kind: CatalogDoorKind,
@@ -94,28 +95,28 @@ const CATALOG_DOOR_CATEGORIES: &[&str] = &[
     "Cửa nẹp kim loại",
     "Cửa phẳng ô kính",
     "Cửa phẳng nẹp chỉ nổi",
-    "Cửa phẳng hút huỳnh",
+    "Cửa hút huỳnh",
     "Cửa vòm cung",
 ];
 
 const CATALOG_DOOR_ENTRIES: &[CatalogDoorEntry] = &[
-    CatalogDoorEntry { code: "Cửa phẳng", cat: "Cửa phẳng", desc: "Cánh phẳng trơn tối giản", kind: CatalogDoorKind::Flat },
-    CatalogDoorEntry { code: "Cửa nẹp kim loại 1 sọc", cat: "Cửa nẹp kim loại", desc: "1 sọc kim loại dọc tay khóa", kind: CatalogDoorKind::Metal1 },
-    CatalogDoorEntry { code: "Cửa nẹp kim loại 2 sọc", cat: "Cửa nẹp kim loại", desc: "2 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal2 },
-    CatalogDoorEntry { code: "Cửa nẹp kim loại 3 sọc (3 sọc dọc)", cat: "Cửa nẹp kim loại", desc: "3 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal3V },
-    CatalogDoorEntry { code: "Cửa nẹp kim loại 3 sọc (1 dọc 2 ngang)", cat: "Cửa nẹp kim loại", desc: "1 sọc dọc + 2 sọc ngang", kind: CatalogDoorKind::Metal3H },
-    CatalogDoorEntry { code: "Cửa phẳng ô kính dài (150×1650)", cat: "Cửa phẳng ô kính", desc: "Ô kính dài lấy sáng", kind: CatalogDoorKind::GlassLong },
-    CatalogDoorEntry { code: "Cửa phẳng ô kính nhỏ (150×400)", cat: "Cửa phẳng ô kính", desc: "Ô kính nhỏ phía trên", kind: CatalogDoorKind::GlassSmall },
-    CatalogDoorEntry { code: "Cửa phẳng có lá sách 30×30", cat: "Cửa phẳng ô kính", desc: "Ô thông gió lá sách 30×30", kind: CatalogDoorKind::Louver },
-    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 1 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 1 ô lớn", kind: CatalogDoorKind::Mold1 },
-    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 2 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 2 ô", kind: CatalogDoorKind::Mold2 },
-    CatalogDoorEntry { code: "Cửa phẳng nẹp chỉ nổi 3 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "Phào chỉ nổi 3 ô", kind: CatalogDoorKind::Mold3 },
-    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vòm 2 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vòm trên + vuông dưới", kind: CatalogDoorKind::EmbossArch2 },
-    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vòm 1 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vòm lượn 1 ô lớn", kind: CatalogDoorKind::EmbossArch1 },
-    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh vuông 2 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm vuông 2 ô cân đối", kind: CatalogDoorKind::EmbossRect2 },
-    CatalogDoorEntry { code: "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)", cat: "Cửa phẳng hút huỳnh", desc: "Huỳnh âm cổ điển 6 ô 2×3", kind: CatalogDoorKind::Emboss6 },
-    CatalogDoorEntry { code: "Cửa vòm cung", cat: "Cửa vòm cung", desc: "Cửa vòm cung phẳng", kind: CatalogDoorKind::ArchFlat },
-    CatalogDoorEntry { code: "Cửa vòm cung có kính", cat: "Cửa vòm cung", desc: "Cửa vòm cung kết hợp ô kính", kind: CatalogDoorKind::ArchGlass },
+    CatalogDoorEntry { code: "W1", name: "Cửa phẳng", cat: "Cửa phẳng", desc: "W1 · Cánh phẳng trơn tối giản", kind: CatalogDoorKind::Flat },
+    CatalogDoorEntry { code: "T01", name: "Cửa phẳng nẹp kim loại 1 sọc", cat: "Cửa nẹp kim loại", desc: "T01 · 1 sọc kim loại dọc tay khóa", kind: CatalogDoorKind::Metal1 },
+    CatalogDoorEntry { code: "T02", name: "Cửa phẳng nẹp kim loại 2 sọc", cat: "Cửa nẹp kim loại", desc: "T02 · 2 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal2 },
+    CatalogDoorEntry { code: "T03", name: "Cửa phẳng nẹp kim loại 3 sọc (3 sọc dọc)", cat: "Cửa nẹp kim loại", desc: "T03 · 3 sọc kim loại dọc song song", kind: CatalogDoorKind::Metal3V },
+    CatalogDoorEntry { code: "T04", name: "Cửa phẳng nẹp kim loại 3 sọc (1 dọc 2 ngang)", cat: "Cửa nẹp kim loại", desc: "T04 · 1 sọc dọc + 2 sọc ngang", kind: CatalogDoorKind::Metal3H },
+    CatalogDoorEntry { code: "C1", name: "Cửa phẳng ô kính nhỏ (150×400)", cat: "Cửa phẳng ô kính", desc: "C1 · Ô kính nhỏ 150×400 phía trên", kind: CatalogDoorKind::GlassSmall },
+    CatalogDoorEntry { code: "C2", name: "Cửa phẳng ô kính lớn (150×1650)", cat: "Cửa phẳng ô kính", desc: "C2 · Ô kính lớn 150×1650 lấy sáng", kind: CatalogDoorKind::GlassLong },
+    CatalogDoorEntry { code: "LS1", name: "Cửa phẳng có lá sách 30×30", cat: "Cửa phẳng ô kính", desc: "LS1 · Ô thông gió lá sách 30×30", kind: CatalogDoorKind::Louver },
+    CatalogDoorEntry { code: "E1", name: "Cửa phẳng nẹp chỉ nổi 1 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "E1 · Phào chỉ nổi 1 ô lớn", kind: CatalogDoorKind::Mold1 },
+    CatalogDoorEntry { code: "E2", name: "Cửa phẳng nẹp chỉ nổi 2 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "E2 · Phào chỉ nổi 2 ô", kind: CatalogDoorKind::Mold2 },
+    CatalogDoorEntry { code: "E3", name: "Cửa phẳng nẹp chỉ nổi 3 ô", cat: "Cửa phẳng nẹp chỉ nổi", desc: "E3 · Phào chỉ nổi 3 ô", kind: CatalogDoorKind::Mold3 },
+    CatalogDoorEntry { code: "F1", name: "Cửa hút huỳnh (Huỳnh vòm 2 ô)", cat: "Cửa hút huỳnh", desc: "F1 · Huỳnh âm vòm trên + vuông dưới", kind: CatalogDoorKind::EmbossArch2 },
+    CatalogDoorEntry { code: "F2", name: "Cửa hút huỳnh (Huỳnh vòm 1 ô)", cat: "Cửa hút huỳnh", desc: "F2 · Huỳnh âm vòm lượn 1 ô lớn", kind: CatalogDoorKind::EmbossArch1 },
+    CatalogDoorEntry { code: "F3", name: "Cửa hút huỳnh (Huỳnh vuông 2 ô)", cat: "Cửa hút huỳnh", desc: "F3 · Huỳnh âm vuông 2 ô cân đối", kind: CatalogDoorKind::EmbossRect2 },
+    CatalogDoorEntry { code: "F4", name: "Cửa hút huỳnh (Huỳnh cổ điển 6 ô)", cat: "Cửa hút huỳnh", desc: "F4 · Huỳnh âm cổ điển 6 ô 2×3", kind: CatalogDoorKind::Emboss6 },
+    CatalogDoorEntry { code: "V1", name: "Cửa vòm phẳng", cat: "Cửa vòm cung", desc: "V1 · Cửa vòm cung phẳng", kind: CatalogDoorKind::ArchFlat },
+    CatalogDoorEntry { code: "V2", name: "Cửa vòm phẳng có kính", cat: "Cửa vòm cung", desc: "V2 · Cửa vòm cung kết hợp ô kính", kind: CatalogDoorKind::ArchGlass },
 ];
 
 #[inline]
@@ -125,6 +126,32 @@ fn sync_item_door_type(item: &mut CloudOrderItem) {
     } else if item.door_type != "flat" && item.door_type != "cnc" {
         item.door_type = default_door_type();
     }
+}
+
+/// Tự động ghép mã sản phẩm chuẩn `KIỂU-KHUNG-RỘNGCAO[-MÀU]` nếu `door_code` thuộc hệ 17 mẫu.
+/// Value = 0 Rule: thiếu KT ô chờ hoặc thiếu dày tường thì giữ nguyên mã kiểu, không bịa số;
+/// không ghi đè mã tự do / legacy của đơn cũ.
+fn sync_item_product_code(item: &mut CloudOrderItem) {
+    let raw = item.door_code.trim();
+    if !mn_door_model::is_catalog_managed_door_code(raw) {
+        return;
+    }
+    let Some(style) = mn_door_model::extract_style_code(raw) else {
+        return;
+    };
+    let frame_num = mn_door_model::frame_spec_from_wall(item.wall_thick).map(|(n, _)| n);
+    if let Some(composed) = mn_door_model::build_product_code(
+        style,
+        frame_num,
+        item.opening_w,
+        item.opening_h,
+        &item.color_code,
+    ) {
+        item.door_code = composed;
+    } else {
+        item.door_code = style.to_string();
+    }
+    sync_item_door_type(item);
 }
 
 fn draw_catalog_door_thumbnail(ui: &mut egui::Ui, kind: CatalogDoorKind, size: egui::Vec2) {
@@ -287,21 +314,34 @@ fn draw_catalog_door_thumbnail(ui: &mut egui::Ui, kind: CatalogDoorKind, size: e
     p.circle_filled(pt(14.5, 43.0), (2.2 * sc).max(1.8), COLOR_BRAND_RED);
 }
 
-pub const FACTORY_COLOR_SWATCHES: &[(&str, [u8; 3])] = &[
-    ("CH05 - W06", [152, 118, 90]),
-    ("CH06 - W18", [86, 56, 35]),
-    ("CH07 - W20", [74, 52, 42]),
-    ("CH08 - W23", [181, 150, 107]),
-    ("CH09 - W24", [182, 147, 105]),
-    ("CH10 - W36", [100, 73, 56]),
-    ("CH11 - W39", [168, 134, 93]),
-    ("CH12 - W40", [132, 94, 64]),
-    ("CH13 - W43", [154, 126, 93]),
-    ("CH14 - W45", [154, 113, 74]),
-    ("CH15 - W71", [147, 126, 97]),
-    ("CH-W01", [90, 58, 36]),
-    ("CH-W02", [201, 165, 116]),
-    ("CH-S01", [245, 243, 238]),
+pub const FACTORY_COLOR_SWATCHES: &[(&str, &str, [u8; 3])] = &[
+    ("T05", "T05", [242, 239, 232]),
+    ("S12", "S12", [212, 214, 218]),
+    ("S15", "S15", [168, 173, 180]),
+    ("W06", "W06", [152, 118, 90]),
+    ("W18", "W18", [86, 56, 35]),
+    ("W20", "W20", [74, 52, 42]),
+    ("W23", "W23", [181, 150, 107]),
+    ("W24", "W24", [182, 147, 105]),
+    ("W36", "W36", [100, 73, 56]),
+    ("W39", "W39", [168, 134, 93]),
+    ("W40", "W40", [132, 94, 64]),
+    ("W43", "W43", [154, 126, 93]),
+    ("W45", "W45", [154, 113, 74]),
+    ("W71", "W71", [147, 126, 97]),
+    ("DW06", "DW06", [142, 108, 80]),
+    ("DY01", "DY01", [204, 178, 134]),
+    ("DY02", "DY02", [188, 158, 112]),
+    ("DY06", "DY06", [164, 132, 92]),
+    ("DC02", "DC02", [138, 122, 108]),
+    ("DC03", "DC03", [110, 96, 86]),
+    ("DB01", "DB01", [128, 92, 66]),
+    ("DB02", "DB02", [108, 76, 54]),
+    ("DB03", "DB03", [88, 60, 42]),
+    ("DB05", "DB05", [68, 46, 34]),
+    ("CHERRY", "CHERRY", [148, 68, 46]),
+    ("GREY", "GREY", [128, 134, 140]),
+    ("BLACK", "BLACK", [34, 36, 40]),
 ];
 
 pub const FACTORY_OPEN_DIRS: &[&str] = &[
@@ -345,18 +385,7 @@ where
 }
 
 pub fn infer_door_type(door_code: &str) -> &'static str {
-    let low = door_code.to_lowercase();
-    let cnc_kw = [
-        "cnc", "huỳnh", "huynh", "hút", "hut", "thuvien", "tvc", "vòm", "vom", "kính", "kinh",
-        "lá sách", "la sach", "khắc", "khac", "rãnh", "ranh",
-    ];
-    if cnc_kw.iter().any(|k| low.contains(k)) {
-        return "cnc";
-    }
-    if low.contains("phẳng") || low.contains("phang") || low.contains("flush") {
-        return "flat";
-    }
-    "cnc"
+    mn_door_model::infer_door_type(door_code)
 }
 
 fn default_door_type() -> String {
@@ -596,17 +625,7 @@ impl Default for CloudOrder {
 }
 
 pub fn frame_depth_from_wall(wall_thick: f64) -> Option<f64> {
-    if wall_thick <= 0.0 {
-        None
-    } else if wall_thick <= 130.0 {
-        Some(100.0)
-    } else if wall_thick <= 172.0 {
-        Some(120.0)
-    } else if wall_thick <= 260.0 {
-        Some(202.0)
-    } else {
-        Some(round1(wall_thick))
-    }
+    mn_door_model::frame_spec_from_wall(wall_thick).map(|(n, _)| round1(n as f64))
 }
 
 pub fn compute_item_specs(order: &CloudOrder, item: &mut CloudOrderItem) {
@@ -646,17 +665,9 @@ pub fn compute_item_specs(order: &CloudOrder, item: &mut CloudOrderItem) {
         "Ngoại cỡ".into()
     };
 
-    item.frame_type = if wall_t <= 0.0 {
-        String::new()
-    } else if wall_t <= 130.0 {
-        "Khung 100".into()
-    } else if wall_t <= 172.0 {
-        "Khung 120".into()
-    } else if wall_t <= 260.0 {
-        "Khung 202".into()
-    } else {
-        "Đặt riêng".into()
-    };
+    item.frame_type = mn_door_model::frame_spec_from_wall(wall_t)
+        .map(|(_, label)| label.to_string())
+        .unwrap_or_default();
 
     item.frame_long = match item.frame_long_override {
         Some(ov) => round1(ov.max(0.0)),
@@ -1084,6 +1095,7 @@ impl CloudOrderState {
 
     pub fn apply_picked_door_code(&mut self, code: &str) {
         self.item_editor.door_code = code.trim().to_string();
+        sync_item_product_code(&mut self.item_editor);
         sync_item_door_type(&mut self.item_editor);
         self.door_picker_open = false;
     }
@@ -1715,13 +1727,21 @@ pub fn find_template_index_for_door_code(
     {
         return Some(idx);
     }
+    if let Some(style) = mn_door_model::extract_style_code(door_code) {
+        let tid = format!("tpl_{}", style.to_ascii_lowercase());
+        let prefix = format!("{style} -").to_ascii_lowercase();
+        if let Some(idx) = templates.iter().position(|t| {
+            t.id.eq_ignore_ascii_case(&tid) || t.name.to_lowercase().starts_with(&prefix)
+        }) {
+            return Some(idx);
+        }
+    }
     if let Some(idx) = templates.iter().position(|t| {
         let name = t.name.to_lowercase();
         name.starts_with(&q) || name.contains(&q)
     }) {
         return Some(idx);
     }
-    // Check specific style keywords BEFORE generic "phẳng" so "Cửa vòm phẳng" / "Cửa phẳng nẹp..." match properly.
     if q.contains("vom")
         || q.contains("vòm")
         || q.contains("kinh")
@@ -1747,7 +1767,7 @@ pub fn find_template_index_for_door_code(
     {
         return templates.iter().position(|t| {
             let n = t.name.to_lowercase();
-            n.contains("soi chỉ") || n.contains("soi chi")
+            n.contains("chỉ") || n.contains("sọc") || n.contains("huỳnh")
         });
     }
     if q.contains("phang") || q.contains("phẳng") {
@@ -1865,7 +1885,7 @@ fn build_deterministic_wing_qr_url(
 ) -> String {
     let wing = format!("D{:02}-{seq:02}/{qty:02}", item_stt.max(1));
     let clean_ord = order_code.trim();
-    let clean_door: String = door_code.trim().chars().take(24).collect();
+    let clean_door: String = door_code.trim().chars().take(64).collect();
     let base = api_base.trim().trim_end_matches('/');
     if base.is_empty() {
         format!("{clean_ord}|{wing}|{clean_door}")
@@ -3510,7 +3530,7 @@ pub fn draw_orders_tab(
                                 draw_form_text_edit(ui, w, &mut state.draft.wall_thickness_note, "Theo bảng chi tiết", None, false);
                             });
                             row2.cell(ui, 3, "Loại khung bao (ghi chú)", COLOR_INK, |ui, w| {
-                                draw_form_text_edit(ui, w, &mut state.draft.frame_type_note, "Khung 100 / 120 / 202", None, false);
+                                draw_form_text_edit(ui, w, &mut state.draft.frame_type_note, "Khung 100 / 122 / 160 / 202", None, false);
                             });
                             row2.cell(ui, 4, "Ghi chú đơn hàng", COLOR_INK, |ui, w| {
                                 draw_form_text_edit(ui, w, &mut state.draft.note, "Ghi chú xưởng...", None, false);
@@ -3678,7 +3698,7 @@ pub fn draw_orders_tab(
                                 FORM_GAP,
                                 &[2.35, 0.90, 0.90, 0.85, 0.70],
                             );
-                            ed_row1.cell(ui, 0, "Tên sản phẩm (Mẫu cửa 2027)", COLOR_INK, |ui, w| {
+                            ed_row1.cell(ui, 0, "Tên sản phẩm (Mã cửa 2027)", COLOR_INK, |ui, w| {
                                 let pick_w = 94.0;
                                 let input_w = (w - pick_w - 4.0).max(80.0);
                                 let prev_door_code = state.item_editor.door_code.clone();
@@ -3686,7 +3706,7 @@ pub fn draw_orders_tab(
                                     ui,
                                     input_w,
                                     &mut state.item_editor.door_code,
-                                    "VD: Cửa phẳng...",
+                                    "VD: W1-100-7502200-W06",
                                     None,
                                     false,
                                 );
@@ -3705,6 +3725,9 @@ pub fn draw_orders_tab(
                                 }
                             });
 
+                            let prev_ow = state.item_editor.opening_w;
+                            let prev_oh = state.item_editor.opening_h;
+                            let prev_wt = state.item_editor.wall_thick;
                             ed_row1.cell(ui, 1, "Rộng ô chờ (mm)", COLOR_INK, |ui, w| {
                                 draw_form_drag_value(ui, w, &mut state.item_editor.opening_w, 0.0..=5000.0, 1.0, true, None);
                             });
@@ -3714,6 +3737,12 @@ pub fn draw_orders_tab(
                             ed_row1.cell(ui, 3, "Dày tường (mm)", COLOR_INK, |ui, w| {
                                 draw_form_drag_value(ui, w, &mut state.item_editor.wall_thick, 0.0..=1000.0, 1.0, true, None);
                             });
+                            if (state.item_editor.opening_w - prev_ow).abs() > 1e-6
+                                || (state.item_editor.opening_h - prev_oh).abs() > 1e-6
+                                || (state.item_editor.wall_thick - prev_wt).abs() > 1e-6
+                            {
+                                sync_item_product_code(&mut state.item_editor);
+                            }
                             ed_row1.cell(ui, 4, "Số lượng (bộ)", COLOR_INK, |ui, w| {
                                 draw_form_drag_value(ui, w, &mut state.item_editor.qty, 0.0..=10_000.0, 1.0, true, None);
                             });
@@ -3726,14 +3755,15 @@ pub fn draw_orders_tab(
                                 FORM_GAP,
                                 &[1.40, 1.20, 1.20, 0.95, 0.95],
                             );
-                            ed_row2.cell(ui, 0, "Mã màu (Hinoki 2027)", COLOR_INK, |ui, w| {
+                            ed_row2.cell(ui, 0, "Mã màu (Bảng 2.3)", COLOR_INK, |ui, w| {
                                 let pick_w = 68.0;
                                 let input_w = (w - pick_w - 4.0).max(60.0);
+                                let prev_color = state.item_editor.color_code.clone();
                                 draw_form_text_edit(
                                     ui,
                                     input_w,
                                     &mut state.item_editor.color_code,
-                                    "VD: CH07 - W20",
+                                    "VD: T05, W06, CHERRY",
                                     None,
                                     false,
                                 );
@@ -3741,7 +3771,7 @@ pub fn draw_orders_tab(
                                     .selected_text("Màu")
                                     .width(pick_w)
                                     .show_ui(ui, |ui| {
-                                        for (col, rgb) in FACTORY_COLOR_SWATCHES {
+                                        for (col, label, rgb) in FACTORY_COLOR_SWATCHES {
                                             ui.horizontal(|ui| {
                                                 let (sw_rect, _) = ui.allocate_exact_size(
                                                     egui::vec2(12.0, 12.0),
@@ -3753,7 +3783,7 @@ pub fn draw_orders_tab(
                                                     Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
                                                 );
                                                 if ui
-                                                    .selectable_label(state.item_editor.color_code == *col, *col)
+                                                    .selectable_label(state.item_editor.color_code.eq_ignore_ascii_case(col), *label)
                                                     .clicked()
                                                 {
                                                     state.item_editor.color_code = (*col).to_string();
@@ -3761,6 +3791,9 @@ pub fn draw_orders_tab(
                                             });
                                         }
                                     });
+                                if state.item_editor.color_code != prev_color {
+                                    sync_item_product_code(&mut state.item_editor);
+                                }
                             });
 
                             ed_row2.cell(ui, 1, "Hướng mở", COLOR_INK, |ui, w| {
@@ -4509,7 +4542,7 @@ fn draw_door_picker_modal(
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut state.door_picker_search)
-                    .hint_text("Tìm tên mẫu cửa (VD: phẳng, kính, vòm, huỳnh, ThuVienCanh)...")
+                    .hint_text("Tìm mã hoặc tên mẫu (VD: W1, T03, F1, phẳng, kính, vòm, huỳnh)...")
                     .desired_width((ui.available_width() - 96.0).max(200.0)),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4519,10 +4552,16 @@ fn draw_door_picker_modal(
             });
         });
 
+        let custom_user_templates: Vec<&DoorTemplate> = studio
+            .templates
+            .iter()
+            .filter(|t| studio.user_ids.contains(&t.id))
+            .collect();
+
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-            let total_cnt = CATALOG_DOOR_ENTRIES.len() + studio.templates.len();
+            let total_cnt = CATALOG_DOOR_ENTRIES.len() + custom_user_templates.len();
             let all_lbl = format!("Tất cả ({total_cnt})");
             let all_btn = if state.door_picker_cat == "Tất cả" {
                 mn_primary_button(&all_lbl, 10.0)
@@ -4548,15 +4587,17 @@ fn draw_door_picker_modal(
                     state.door_picker_cat = (*cat).to_string();
                 }
             }
-            let lib_lbl = format!("Thư viện CAD ({})", studio.templates.len());
-            let lib_active = state.door_picker_cat == "Thư viện CAD";
-            let lib_btn = if lib_active {
-                mn_primary_button(&lib_lbl, 10.0)
-            } else {
-                mn_secondary_button(&lib_lbl, 10.0)
-            };
-            if ui.add(lib_btn).clicked() {
-                state.door_picker_cat = "Thư viện CAD".into();
+            if !custom_user_templates.is_empty() {
+                let lib_lbl = format!("Mẫu tự vẽ ({})", custom_user_templates.len());
+                let lib_active = state.door_picker_cat == "Thư viện CAD";
+                let lib_btn = if lib_active {
+                    mn_primary_button(&lib_lbl, 10.0)
+                } else {
+                    mn_secondary_button(&lib_lbl, 10.0)
+                };
+                if ui.add(lib_btn).clicked() {
+                    state.door_picker_cat = "Thư viện CAD".into();
+                }
             }
         });
 
@@ -4577,6 +4618,7 @@ fn draw_door_picker_modal(
                 }
                 if !q.is_empty()
                     && !entry.code.to_lowercase().contains(&q)
+                    && !entry.name.to_lowercase().contains(&q)
                     && !entry.desc.to_lowercase().contains(&q)
                     && !entry.cat.to_lowercase().contains(&q)
                 {
@@ -4586,7 +4628,7 @@ fn draw_door_picker_modal(
             }
         }
         if cat_f == "Tất cả" || cat_f == "Thư viện CAD" {
-            for tpl in &studio.templates {
+            for tpl in &custom_user_templates {
                 if !q.is_empty() && !tpl.name.to_lowercase().contains(&q) {
                     continue;
                 }
@@ -4620,7 +4662,7 @@ fn draw_door_picker_modal(
                         for (col_idx, item) in chunk.iter().enumerate() {
                             let (title, sub, code_val) = match item {
                                 PickerCardSource::Catalog(e) => {
-                                    (e.code.to_string(), e.desc.to_string(), e.code.to_string())
+                                    (format!("{} — {}", e.code, e.name), e.desc.to_string(), e.code.to_string())
                                 }
                                 PickerCardSource::Template(t) => (
                                     t.name.clone(),
@@ -4949,7 +4991,7 @@ mod tests {
         );
         assert_eq!(
             find_template_index_for_door_code(&templates, "CH-VOM-02"),
-            Some(2)
+            Some(15)
         );
         assert_eq!(
             find_template_index_for_door_code(&templates, "Cánh Composite Phẳng (Khung 100)"),
@@ -4965,7 +5007,19 @@ mod tests {
         );
         assert_eq!(
             find_template_index_for_door_code(&templates, "Cửa vòm phẳng"),
-            Some(2)
+            Some(15)
+        );
+        assert_eq!(
+            find_template_index_for_door_code(&templates, "W1-100-7502200-W06"),
+            Some(0)
+        );
+        assert_eq!(
+            find_template_index_for_door_code(&templates, "T04-160-9002200-CHERRY"),
+            Some(4)
+        );
+        assert_eq!(
+            find_template_index_for_door_code(&templates, "F4-202-10002200-W20"),
+            Some(14)
         );
         assert_eq!(
             find_template_index_for_door_code(&templates, "UNKNOWN-999"),
@@ -4976,33 +5030,29 @@ mod tests {
     #[test]
     fn catalogue_2027_models_and_colors_sync() {
         assert_eq!(FACTORY_DOOR_PRODUCTS.len(), 17);
-        assert_eq!(FACTORY_COLOR_SWATCHES.len(), 14);
-        for c in 5..=15 {
-            let prefix = format!("CH{c:02} - W");
-            assert!(
-                FACTORY_COLOR_SWATCHES.iter().any(|(code, _)| code.starts_with(&prefix)),
-                "Missing Hinoki 2027 color {prefix}"
-            );
+        assert_eq!(
+            FACTORY_DOOR_PRODUCTS,
+            &["W1", "T01", "T02", "T03", "T04", "C1", "C2", "LS1", "E1", "E2", "E3", "F1", "F2", "F3", "F4", "V1", "V2"]
+        );
+        assert_eq!(FACTORY_COLOR_SWATCHES.len(), 27);
+        assert_eq!(FACTORY_COLOR_SWATCHES[0].0, "T05");
+        assert_eq!(FACTORY_COLOR_SWATCHES[26].0, "BLACK");
+        assert!(FACTORY_COLOR_SWATCHES.iter().any(|(c, _, _)| *c == "DC02"));
+        for (c, lbl, _) in FACTORY_COLOR_SWATCHES {
+            assert_eq!(c, lbl, "Color label must be pure code without CHxx prefix");
         }
         let templates = mn_door_model::default_templates();
         for prod in FACTORY_DOOR_PRODUCTS {
             let matched = find_template_index_for_door_code(&templates, prod);
             assert!(matched.is_some(), "Unmatched catalogue model: {prod}");
         }
-        assert_eq!(find_template_index_for_door_code(&templates, "Cửa phẳng"), Some(0));
-        assert_eq!(
-            find_template_index_for_door_code(&templates, "Cửa nẹp kim loại 3 sọc (1 dọc 2 ngang)"),
-            Some(1)
-        );
-        assert_eq!(
-            find_template_index_for_door_code(&templates, "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)"),
-            Some(1)
-        );
-        assert_eq!(find_template_index_for_door_code(&templates, "Cửa vòm cung"), Some(2));
-        assert_eq!(
-            find_template_index_for_door_code(&templates, "Cửa phẳng ô kính dài (150×1650)"),
-            Some(2)
-        );
+        assert_eq!(find_template_index_for_door_code(&templates, "W1"), Some(0));
+        assert_eq!(find_template_index_for_door_code(&templates, "T03"), Some(3));
+        assert_eq!(find_template_index_for_door_code(&templates, "T04"), Some(4));
+        assert_eq!(find_template_index_for_door_code(&templates, "F1"), Some(11));
+        assert_eq!(find_template_index_for_door_code(&templates, "F4"), Some(14));
+        assert_eq!(find_template_index_for_door_code(&templates, "V1"), Some(15));
+        assert_eq!(find_template_index_for_door_code(&templates, "V2"), Some(16));
     }
 
     #[test]
@@ -5071,11 +5121,11 @@ mod tests {
             1,
             1,
             2,
-            "CH-PHANG-02",
+            "T04-202-10002400-CHERRY",
         );
         assert_eq!(
             u,
-            "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev/m?ord=CH-20261210-190&wing=D01-01%2F02&door=CH-PHANG-02"
+            "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev/m?ord=CH-20261210-190&wing=D01-01%2F02&door=T04-202-10002400-CHERRY"
         );
     }
 }
@@ -5265,16 +5315,29 @@ mod sync_tests {
     #[test]
     fn apply_picked_door_code_infers_type_and_closes_modal() {
         let mut state = CloudOrderState::new();
+        state.reset_row_editor();
         state.door_picker_open = true;
 
-        state.apply_picked_door_code("Cửa phẳng");
-        assert_eq!(state.item_editor.door_code, "Cửa phẳng");
+        // Value = 0: without dims/wall, keeps style code without fabricating numbers
+        state.apply_picked_door_code("W1");
+        assert_eq!(state.item_editor.door_code, "W1");
+        assert_eq!(state.item_editor.door_type, "flat");
+        assert!(!state.door_picker_open);
+
+        // With dims + wall + color: composes standard product code W1-100-7502200-W06
+        state.item_editor.opening_w = 750.0;
+        state.item_editor.opening_h = 2200.0;
+        state.item_editor.wall_thick = 100.0;
+        state.item_editor.color_code = "CH05 - W06".into();
+        state.door_picker_open = true;
+        state.apply_picked_door_code("W1");
+        assert_eq!(state.item_editor.door_code, "W1-100-7502200-W06");
         assert_eq!(state.item_editor.door_type, "flat");
         assert!(!state.door_picker_open);
 
         state.door_picker_open = true;
-        state.apply_picked_door_code("Cửa vòm cung");
-        assert_eq!(state.item_editor.door_code, "Cửa vòm cung");
+        state.apply_picked_door_code("V1");
+        assert_eq!(state.item_editor.door_code, "V1-100-7502200-W06");
         assert_eq!(state.item_editor.door_type, "cnc");
         assert!(!state.door_picker_open);
     }

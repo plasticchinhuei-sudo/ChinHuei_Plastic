@@ -9,7 +9,10 @@ use crate::fonts::{
     COLOR_PRIMARY_DARK, COLOR_PRIMARY_SOFT, COLOR_SELECTED, bold_font, bold_text,
     draw_del_x_button, mn_danger_button, mn_primary_button, mn_secondary_button,
 };
-use crate::qr_label_print::{QrLabelSize, open_qr_labels_in_browser_with_size};
+use crate::orders_tab::order_xlsx::zip_store;
+use crate::qr_label_print::{
+    QrLabelSize, build_thermal_qr_labels_html_with_size, open_qr_labels_in_browser_with_size,
+};
 use crate::state::StudioState;
 use crate::ui_layout::{
     NEST_BOTTOM_MAX_H, NEST_BOTTOM_MIN_H, NEST_LEFT_MAX_W, NEST_LEFT_MIN_W, NEST_RIGHT_MAX_W,
@@ -18,7 +21,10 @@ use crate::ui_layout::{
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2,
 };
-use mn_door_model::round1;
+use mn_door_model::{
+    CATALOG_COLOR_SPECS, build_product_code, extract_style_code, frame_spec_from_wall,
+    infer_door_type, normalize_color_code, parse_product_code, round1,
+};
 use mn_gcode_engine::{
     CncProfile, DoorQueueItem, LayerJobOverride, MARK_SQUARE_LAYER_KEY, NestingRunConfig,
     OUTER_CUT_LAYER_KEY, OpKind, SheetSide, SheetToolpathPlan, UnitQrLabel,
@@ -86,6 +92,7 @@ pub struct NestingGcodeState {
     pub cached_bottom_plan: Option<SheetToolpathPlan>,
     pub cached_gcode: String,
     pub plan_dirty: bool,
+    pub settings_dirty: bool,
 
     pub running: bool,
     pub progress: ProgressOutput,
@@ -139,6 +146,7 @@ impl NestingGcodeState {
             cached_bottom_plan: None,
             cached_gcode: String::new(),
             plan_dirty: false,
+            settings_dirty: false,
             running: false,
             progress: ProgressOutput {
                 running: false,
@@ -179,8 +187,75 @@ impl NestingGcodeState {
 
     pub fn select_profile_index(&mut self, idx: usize) {
         if idx < self.profiles.len() {
-            self.active_profile_idx = idx;
+            if idx != self.active_profile_idx {
+                self.active_profile_idx = idx;
+                self.layer_jobs.clear();
+                self.settings_dirty = true;
+            }
             self.nesting_cfg = NestingRunConfig::from_profile(&self.profiles[idx]);
+            let skip_outer = self.profiles[idx].skip_outer_cut;
+            for j in &mut self.layer_jobs {
+                if j.layer_name == OUTER_CUT_LAYER_KEY || j.layer_name == MARK_SQUARE_LAYER_KEY {
+                    j.skip = skip_outer;
+                }
+            }
+            self.plan_dirty = true;
+        }
+    }
+
+    pub fn sync_layer_jobs_to_active_profile(&mut self) {
+        let current = self.layer_jobs.clone();
+        let saved = &mut self.active_profile_mut().saved_layer_jobs;
+        for job in current {
+            if let Some(pos) = saved.iter().position(|s| s.layer_name == job.layer_name) {
+                saved[pos] = job;
+            } else {
+                saved.push(job);
+            }
+        }
+    }
+
+    pub fn outer_and_mark_square_enabled(&self) -> bool {
+        if self.active_profile().skip_outer_cut {
+            return false;
+        }
+        let mut saw_sys = false;
+        let mut any_active = false;
+        for j in &self.layer_jobs {
+            if j.layer_name == OUTER_CUT_LAYER_KEY || j.layer_name == MARK_SQUARE_LAYER_KEY {
+                saw_sys = true;
+                if !j.skip {
+                    any_active = true;
+                }
+            }
+        }
+        if saw_sys { any_active } else { true }
+    }
+
+    pub fn set_outer_and_mark_square_enabled(&mut self, enabled: bool) {
+        self.active_profile_mut().skip_outer_cut = !enabled;
+        for j in &mut self.layer_jobs {
+            if j.layer_name == OUTER_CUT_LAYER_KEY || j.layer_name == MARK_SQUARE_LAYER_KEY {
+                j.skip = !enabled;
+            }
+        }
+        self.sync_layer_jobs_to_active_profile();
+        self.plan_dirty = true;
+        self.settings_dirty = true;
+    }
+
+    pub fn set_nest_by_wing_size(&mut self, enabled: bool, studio: &mut StudioState) {
+        if self.active_profile().nest_by_wing_size == enabled
+            && self.nesting_cfg.nest_by_wing_size == enabled
+        {
+            return;
+        }
+        self.active_profile_mut().nest_by_wing_size = enabled;
+        self.nesting_cfg.nest_by_wing_size = enabled;
+        self.settings_dirty = true;
+        if self.result.is_some() && !self.queue.is_empty() && !self.running {
+            self.start_nesting(studio);
+        } else {
             self.plan_dirty = true;
         }
     }
@@ -304,6 +379,40 @@ impl NestingGcodeState {
             .min(layout.sheets.len().saturating_sub(1));
         let sheet = layout.sheets.get(s_idx)?;
         Some((layout, sheet))
+    }
+
+    fn active_sheet_global_index_and_total(&self) -> Option<(usize, usize)> {
+        let res = self.result.as_ref()?;
+        let l_idx = self
+            .selected_layout_idx
+            .min(res.layouts.len().saturating_sub(1));
+        let layout = res.layouts.get(l_idx)?;
+        let s_idx = self
+            .selected_sheet_idx
+            .min(layout.sheets.len().saturating_sub(1));
+        let prev: usize = res.layouts[..l_idx].iter().map(|l| l.sheets.len()).sum();
+        let total: usize = res.layouts.iter().map(|l| l.sheets.len()).sum();
+        Some((prev + s_idx + 1, total.max(1)))
+    }
+
+    fn current_sheet_nc_filename(&self, plan: &SheetToolpathPlan) -> String {
+        let profile = self.active_profile();
+        let fallback_top = self
+            .cached_top_plan
+            .as_ref()
+            .map(|p| emit_sheet_filename(p, profile))
+            .unwrap_or_else(|| emit_sheet_filename(plan, profile));
+        let Some((_, sheet)) = self.active_layout_and_sheet() else {
+            return fallback_top;
+        };
+        let (global_no, total) = self
+            .active_sheet_global_index_and_total()
+            .unwrap_or((plan.sheet_index.max(1), 1));
+        let queue_map: HashMap<&str, &DoorQueueItem> =
+            self.queue.iter().map(|qi| (qi.id.as_str(), qi)).collect();
+        let (stem, ext) =
+            resolve_sheet_nc_base_stem(sheet, &queue_map, &fallback_top, global_no, total);
+        format_sheet_nc_filename(&stem, plan.side, &ext)
     }
 
     fn ensure_plan_up_to_date(&mut self) {
@@ -466,6 +575,27 @@ impl NestingGcodeState {
             if self.layer_jobs.iter().any(|j| &j.layer_name == lname) {
                 continue;
             }
+            if let Some(mut saved) = profile
+                .saved_layer_jobs
+                .iter()
+                .find(|j| &j.layer_name == lname)
+                .cloned()
+            {
+                if lname == MARK_SQUARE_LAYER_KEY {
+                    if profile.skip_outer_cut {
+                        saved.skip = true;
+                    }
+                    new_mark_square = Some(saved);
+                } else if lname == OUTER_CUT_LAYER_KEY {
+                    if profile.skip_outer_cut {
+                        saved.skip = true;
+                    }
+                    new_outer = Some(saved);
+                } else {
+                    new_internals.push(saved);
+                }
+                continue;
+            }
             if lname == MARK_SQUARE_LAYER_KEY {
                 let tool = profile.primary_cut_tool();
                 let passes = tool.effective_passes();
@@ -571,63 +701,32 @@ impl NestingGcodeState {
             studio.notify("Không có tấm ván nào trong kết quả Nesting.", true);
             return;
         }
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Chọn thư mục xuất file G-code (.nc)")
-            .pick_folder()
+        let profile = self.active_profile().clone();
+        let bundle = build_gcode_export_zip(&self.queue, res, &profile, &self.layer_jobs);
+        let Some(target_zip) = rfd::FileDialog::new()
+            .set_title("Lưu gói G-code & Tem in (.zip)")
+            .set_file_name(&bundle.default_zip_name)
+            .add_filter("Gói CNC ZIP", &["zip"])
+            .save_file()
         else {
             return;
         };
-
-        let profile = self.active_profile().clone();
-        let mut written = 0usize;
-        let mut exported_names = Vec::new();
-        let mut exported_sheets = 0usize;
-        for layout in &res.layouts {
-            for sheet in &layout.sheets {
-                exported_sheets += 1;
-                let plan_top = build_sheet_toolpath_for_side(
-                    layout,
-                    sheet,
-                    &profile,
-                    &self.layer_jobs,
-                    SheetSide::Top,
-                );
-                let gcode_top = emit_sheet_gcode(&plan_top, &profile, "CHIN_HUEI_Door_Studio");
-                let fname_top = emit_sheet_filename(&plan_top, &profile);
-                let target_top = folder.join(&fname_top);
-                if let Err(e) = fs::write(&target_top, gcode_top.as_bytes()) {
-                    studio.notify(format!("Lỗi ghi {fname_top}: {e}"), true);
-                    return;
-                }
-                exported_names.push(fname_top);
-                written += 1;
-
-                if sheet_has_bottom_side(sheet) {
-                    let plan_bot = build_sheet_toolpath_for_side(
-                        layout,
-                        sheet,
-                        &profile,
-                        &self.layer_jobs,
-                        SheetSide::Bottom,
-                    );
-                    if !plan_bot.operations.is_empty() {
-                        let gcode_bot = emit_sheet_gcode(&plan_bot, &profile, "CHIN_HUEI_Door_Studio");
-                        let fname_bot = emit_sheet_filename(&plan_bot, &profile);
-                        let target_bot = folder.join(&fname_bot);
-                        if let Err(e) = fs::write(&target_bot, gcode_bot.as_bytes()) {
-                            studio.notify(format!("Lỗi ghi {fname_bot}: {e}"), true);
-                            return;
-                        }
-                        exported_names.push(fname_bot);
-                        written += 1;
-                    }
-                }
-            }
+        if let Err(e) = fs::write(&target_zip, &bundle.zip_bytes) {
+            studio.notify(format!("Lỗi ghi {}: {e}", target_zip.display()), true);
+            return;
         }
-        self.last_exported_nc_files = exported_names;
-        self.last_exported_sheet_count = exported_sheets;
+        let nc_count = bundle.nc_files.len();
+        self.last_exported_nc_files = bundle.nc_files;
+        self.last_exported_sheet_count = bundle.sheet_count;
+        let label_note = match bundle.label_file.as_deref() {
+            Some(lf) => format!("{} tem in ({lf})", bundle.label_count),
+            None => "0 tem in".to_string(),
+        };
         studio.notify(
-            format!("Đã xuất {written} file G-code (.nc) vào {}", folder.display()),
+            format!(
+                "Đã xuất gói ZIP ({nc_count} file .nc + {label_note}) tại {}",
+                target_zip.display()
+            ),
             false,
         );
     }
@@ -638,7 +737,7 @@ impl NestingGcodeState {
             studio.notify("Chưa có đường dao tấm hiện tại để lưu.", true);
             return;
         };
-        let default_name = emit_sheet_filename(plan, self.active_profile());
+        let default_name = self.current_sheet_nc_filename(plan);
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(&default_name)
             .add_filter("CNC G-code", &["nc", "tap", "cnc"])
@@ -804,6 +903,430 @@ fn fmt_clean(v: f64) -> String {
     } else {
         let s = format!("{v:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn parse_placement_queue_ref(raw_id: &str) -> Option<(&str, usize)> {
+    let (qid, seq_str) = raw_id.rsplit_once("_p")?;
+    let seq: usize = seq_str.parse().ok()?;
+    (!qid.is_empty() && seq >= 1).then_some((qid, seq))
+}
+
+fn lookup_placement_queue<'a>(
+    pl: &'a PlacementOutput,
+    queue_map: &HashMap<&str, &'a DoorQueueItem>,
+) -> Option<(&'a DoorQueueItem, usize)> {
+    if let Some((qid, seq)) = parse_placement_queue_ref(&pl.id)
+        && let Some(&qi) = queue_map.get(qid)
+    {
+        return Some((qi, seq));
+    }
+    if let Some((qid, seq)) = parse_placement_queue_ref(&pl.entity_id)
+        && let Some(&qi) = queue_map.get(qid)
+    {
+        return Some((qi, seq));
+    }
+    None
+}
+
+fn sanitize_filename_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.trim().chars() {
+        let mapped = if ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        {
+            '_'
+        } else {
+            ch
+        };
+        if mapped == '_' {
+            if !prev_us {
+                out.push('_');
+            }
+            prev_us = true;
+        } else {
+            out.push(mapped);
+            prev_us = false;
+        }
+    }
+    out.trim_matches(|c| c == ' ' || c == '.' || c == '_')
+        .to_string()
+}
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn resolve_catalog_color_from_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let norm = normalize_color_code(trimmed);
+    if CATALOG_COLOR_SPECS.iter().any(|c| c.code == norm) {
+        return norm;
+    }
+    for tok in trimmed
+        .to_ascii_uppercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        let cand = normalize_color_code(tok);
+        if CATALOG_COLOR_SPECS.iter().any(|c| c.code == cand) {
+            return cand;
+        }
+    }
+    String::new()
+}
+
+fn resolve_queue_item_door_code(qi: &DoorQueueItem, piece_idx: Option<usize>) -> Option<String> {
+    let lbl = piece_idx
+        .and_then(|i| qi.unit_labels.get(i.saturating_sub(1)))
+        .or_else(|| qi.unit_labels.first());
+    let raw_dc = lbl.map(|l| l.door_code.trim()).unwrap_or("");
+    let resolved_color = lbl
+        .map(|l| resolve_catalog_color_from_text(&l.color_code))
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| resolve_catalog_color_from_text(&qi.material));
+
+    // A. Already canonical `STYLE-FRAME-WxH(-COLOR)`
+    for candidate in [raw_dc, qi.name.trim()] {
+        if let Some(parsed) = parse_product_code(candidate) {
+            let final_color = if !parsed.color_code.is_empty() {
+                parsed.color_code
+            } else {
+                resolved_color.clone()
+            };
+            if let Some(code) = build_product_code(
+                &parsed.style_code,
+                Some(parsed.frame_num),
+                parsed.opening_w,
+                parsed.opening_h,
+                &final_color,
+            ) {
+                return Some(sanitize_filename_token(&code));
+            }
+        }
+    }
+
+    // B. Convert legacy codes / Vietnamese titles / Free Studio to canonical `Mã cửa.xlsx` rule
+    if qi.template.params.width > 0.0 && qi.template.params.height > 0.0 {
+        let style = extract_style_code(raw_dc)
+            .or_else(|| extract_style_code(&qi.name))
+            .or_else(|| extract_style_code(&qi.template.name))
+            .or_else(|| extract_style_code(qi.template.id.trim_start_matches("tpl_")))
+            .or_else(|| {
+                if (!raw_dc.is_empty() && infer_door_type(raw_dc) == "flat")
+                    || infer_door_type(&qi.name) == "flat"
+                {
+                    Some("W1")
+                } else {
+                    None
+                }
+            });
+        // Value = 0 Rule: frame_depth <= 0 -> None (never fabricate frame 100)
+        let frame_num = frame_spec_from_wall(qi.template.params.frame_depth).map(|(n, _)| n);
+        if let Some(st) = style {
+            let (ow, oh) = qi.template.params.opening_dims();
+            if let Some(built) = build_product_code(st, frame_num, ow, oh, &resolved_color) {
+                return Some(sanitize_filename_token(&built));
+            }
+        }
+    }
+
+    // C. Fallback when frame_depth == 0 or non-catalog custom code
+    for candidate in [raw_dc, qi.name.trim()] {
+        let clean = sanitize_filename_token(candidate);
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    None
+}
+
+fn split_filename_ext(fname: &str) -> (&str, &str) {
+    match fname.rfind('.') {
+        Some(dot) if dot > 0 => (&fname[..dot], &fname[dot..]),
+        _ => (fname, ".nc"),
+    }
+}
+
+fn sheet_side_short_tag(side: SheetSide) -> &'static str {
+    if side.is_bottom() { "B" } else { "T" }
+}
+
+fn format_sheet_nc_filename(stem: &str, side: SheetSide, ext: &str) -> String {
+    format!("{stem}_{}{ext}", sheet_side_short_tag(side))
+}
+
+fn resolve_sheet_nc_base_stem(
+    sheet: &SheetOutput,
+    queue_map: &HashMap<&str, &DoorQueueItem>,
+    fallback_fname: &str,
+    global_sheet_no: usize,
+    total_sheets: usize,
+) -> (String, String) {
+    let (raw_fb_stem, ext) = split_filename_ext(fallback_fname);
+    let fb_clean = raw_fb_stem
+        .strip_suffix("_BOTTOM")
+        .or_else(|| raw_fb_stem.strip_suffix("_bottom"))
+        .or_else(|| raw_fb_stem.strip_suffix("_TOP"))
+        .or_else(|| raw_fb_stem.strip_suffix("_top"))
+        .unwrap_or(raw_fb_stem);
+    let mut entries: Vec<String> = Vec::new();
+    for pl in &sheet.placements {
+        if let Some((qi, piece_idx)) = lookup_placement_queue(pl, queue_map)
+            && let Some(code) = resolve_queue_item_door_code(qi, Some(piece_idx))
+        {
+            entries.push(code);
+        }
+    }
+
+    let body_raw = if entries.is_empty() {
+        fb_clean.to_string()
+    } else if sheet.placements.len() == 1 && entries.len() == 1 {
+        entries[0].clone()
+    } else {
+        let mut distinct: Vec<String> = Vec::new();
+        for code in &entries {
+            if !distinct.iter().any(|d| d.eq_ignore_ascii_case(code)) {
+                distinct.push(code.clone());
+            }
+        }
+        if distinct.len() == 1 {
+            format!("{}_x{}", distinct[0], entries.len())
+        } else if distinct.len() == 2 {
+            format!("{}_{}", distinct[0], distinct[1])
+        } else {
+            format!("{}_{}_+{}", distinct[0], distinct[1], distinct.len() - 2)
+        }
+    };
+
+    let clean_body = sanitize_filename_token(&truncate_utf8_chars(&body_raw, 90));
+    let pad_w = total_sheets.max(global_sheet_no).to_string().len().max(2);
+    let stt = format!("{global_sheet_no:0pad_w$}");
+    let final_stem = if clean_body.is_empty() {
+        format!("{stt}_Sheet")
+    } else {
+        format!("{stt}_{clean_body}")
+    };
+    (final_stem, ext.to_string())
+}
+
+fn alloc_unique_sheet_stem(base: String, used: &mut HashSet<String>) -> String {
+    if used.insert(base.to_ascii_lowercase()) {
+        return base;
+    }
+    for idx in 2..10_000 {
+        let cand = format!("{base}_{idx}");
+        if used.insert(cand.to_ascii_lowercase()) {
+            return cand;
+        }
+    }
+    base
+}
+
+fn collect_qr_labels_for_export(
+    queue: &[DoorQueueItem],
+    res: Option<&ResultOutput>,
+) -> (String, Vec<UnitQrLabel>) {
+    let mut sheet_by_unit: HashMap<String, usize> = HashMap::new();
+    if let Some(r) = res {
+        let mut global_sheet_no = 0usize;
+        for lay in &r.layouts {
+            for sh in &lay.sheets {
+                global_sheet_no += 1;
+                for pl in &sh.placements {
+                    if let Some((qid, seq)) = parse_placement_queue_ref(&pl.id) {
+                        sheet_by_unit.insert(format!("{qid}_p{seq}"), global_sheet_no);
+                    } else if let Some((qid, seq)) = parse_placement_queue_ref(&pl.entity_id) {
+                        sheet_by_unit.insert(format!("{qid}_p{seq}"), global_sheet_no);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ord_code = String::new();
+    for qi in queue {
+        if !qi.order_code.trim().is_empty() {
+            ord_code = qi.order_code.trim().to_string();
+            break;
+        }
+    }
+
+    let mut all_labels: Vec<UnitQrLabel> = Vec::new();
+    for qi in queue {
+        if !qi.unit_labels.is_empty() {
+            for (idx, mut lbl) in qi.unit_labels.iter().cloned().enumerate() {
+                if let Some(&sh_no) = sheet_by_unit.get(&format!("{}_p{}", qi.id, idx + 1)) {
+                    lbl.sheet_no = sh_no;
+                }
+                all_labels.push(lbl);
+            }
+        } else {
+            let qty = qi.qty.max(1);
+            let color_code = resolve_catalog_color_from_text(&qi.material);
+            let dims_text = format!(
+                "{}×{}mm",
+                round1(qi.template.params.width),
+                round1(qi.template.params.height)
+            );
+            for seq in 1..=qty {
+                let door_code = resolve_queue_item_door_code(qi, Some(seq))
+                    .unwrap_or_else(|| qi.name.clone());
+                let unit_code = format!("{door_code}-{seq:02}/{qty:02}");
+                let sheet_no = sheet_by_unit
+                    .get(&format!("{}_p{seq}", qi.id))
+                    .copied()
+                    .unwrap_or(0);
+                all_labels.push(UnitQrLabel {
+                    unit_code: unit_code.clone(),
+                    qr_url: unit_code,
+                    order_code: if ord_code.is_empty() {
+                        "FREE_STUDIO".into()
+                    } else {
+                        ord_code.clone()
+                    },
+                    customer_name: String::new(),
+                    door_code,
+                    dims_text: dims_text.clone(),
+                    color_code: color_code.clone(),
+                    open_dir: String::new(),
+                    lock_type: String::new(),
+                    sheet_no,
+                });
+            }
+        }
+    }
+    (ord_code, all_labels)
+}
+
+pub(crate) struct GcodeExportZipBundle {
+    pub zip_bytes: Vec<u8>,
+    pub default_zip_name: String,
+    pub nc_files: Vec<String>,
+    pub label_file: Option<String>,
+    pub sheet_count: usize,
+    pub label_count: usize,
+}
+
+pub(crate) fn build_gcode_export_zip(
+    queue: &[DoorQueueItem],
+    res: &ResultOutput,
+    profile: &CncProfile,
+    layer_jobs: &[LayerJobOverride],
+) -> GcodeExportZipBundle {
+    let queue_map: HashMap<&str, &DoorQueueItem> =
+        queue.iter().map(|qi| (qi.id.as_str(), qi)).collect();
+    let mut owned_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut used_stems: HashSet<String> = HashSet::new();
+    let mut nc_files: Vec<String> = Vec::new();
+    let mut sheet_count = 0usize;
+
+    let mut push_unique = |path: String, data: Vec<u8>| {
+        let norm = path.replace('\\', "/");
+        if seen_paths.insert(norm.to_ascii_lowercase()) {
+            owned_entries.push((norm, data));
+        }
+    };
+
+    let total_sheets: usize = res.layouts.iter().map(|l| l.sheets.len()).sum();
+    for layout in &res.layouts {
+        for sheet in &layout.sheets {
+            sheet_count += 1;
+            let plan_top = build_sheet_toolpath_for_side(
+                layout,
+                sheet,
+                profile,
+                layer_jobs,
+                SheetSide::Top,
+            );
+            let gcode_top = emit_sheet_gcode(&plan_top, profile, "CHIN_HUEI_Door_Studio");
+            let fallback_top = emit_sheet_filename(&plan_top, profile);
+            let (base_stem, ext) = resolve_sheet_nc_base_stem(
+                sheet,
+                &queue_map,
+                &fallback_top,
+                sheet_count,
+                total_sheets,
+            );
+            let stem = alloc_unique_sheet_stem(base_stem, &mut used_stems);
+            let fname_top = format_sheet_nc_filename(&stem, SheetSide::Top, &ext);
+            push_unique(format!("Gcode/{fname_top}"), gcode_top.into_bytes());
+            nc_files.push(fname_top);
+
+            if sheet_has_bottom_side(sheet) {
+                let plan_bot = build_sheet_toolpath_for_side(
+                    layout,
+                    sheet,
+                    profile,
+                    layer_jobs,
+                    SheetSide::Bottom,
+                );
+                if !plan_bot.operations.is_empty() {
+                    let gcode_bot = emit_sheet_gcode(&plan_bot, profile, "CHIN_HUEI_Door_Studio");
+                    let fname_bot = format_sheet_nc_filename(&stem, SheetSide::Bottom, &ext);
+                    push_unique(format!("Gcode/{fname_bot}"), gcode_bot.into_bytes());
+                    nc_files.push(fname_bot);
+                }
+            }
+        }
+    }
+
+    let (ord_code, all_labels) = collect_qr_labels_for_export(queue, Some(res));
+    let preferred_size = profile
+        .label_settings
+        .as_ref()
+        .map(|ls| {
+            let t = ls.active_template();
+            QrLabelSize::from_template_dims(t.width, t.height)
+        })
+        .unwrap_or(QrLabelSize::Size80x80);
+
+    let first_door_code = queue
+        .first()
+        .and_then(|qi| resolve_queue_item_door_code(qi, Some(1)))
+        .unwrap_or_else(|| "ChinHuei".into());
+    let zip_tag = {
+        let raw = if !ord_code.trim().is_empty() {
+            ord_code.trim()
+        } else {
+            first_door_code.as_str()
+        };
+        let clean = sanitize_filename_token(raw);
+        if clean.is_empty() {
+            "ChinHuei".into()
+        } else {
+            clean
+        }
+    };
+
+    let label_count = all_labels.len();
+    let label_file = if !all_labels.is_empty() {
+        let html = build_thermal_qr_labels_html_with_size(&ord_code, &all_labels, preferred_size);
+        let fname = format!("Tem_QR_{zip_tag}_{}.html", preferred_size.tag());
+        push_unique(format!("In_Tem/{fname}"), html.into_bytes());
+        Some(fname)
+    } else {
+        None
+    };
+
+    let entry_refs: Vec<(&str, &[u8])> = owned_entries
+        .iter()
+        .map(|(p, d)| (p.as_str(), d.as_slice()))
+        .collect();
+    let zip_bytes = zip_store(&entry_refs);
+
+    GcodeExportZipBundle {
+        zip_bytes,
+        default_zip_name: format!("{zip_tag}.zip"),
+        nc_files,
+        label_file,
+        sheet_count,
+        label_count,
     }
 }
 
@@ -995,7 +1518,7 @@ fn draw_left_queue_panel(
             if ui
                 .add_sized(
                     [inner_w, 30.0],
-                    mn_primary_button("Xuất G-code (.nc)", 12.0),
+                    mn_primary_button("Xuất G-code (.zip)", 12.0),
                 )
                 .clicked()
             {
@@ -1035,35 +1558,8 @@ fn draw_left_queue_panel(
                     }
                 });
                 if let Some(chosen_size) = print_size {
-                    let mut sheet_by_prefix: Vec<(String, usize)> = Vec::new();
-                    if let Some(res) = ng.result.as_ref() {
-                        for lay in &res.layouts {
-                            for (si, sh) in lay.sheets.iter().enumerate() {
-                                for pl in &sh.placements {
-                                    sheet_by_prefix.push((pl.id.clone(), si + 1));
-                                    sheet_by_prefix.push((pl.entity_id.clone(), si + 1));
-                                }
-                            }
-                        }
-                    }
-                    let mut all_labels: Vec<UnitQrLabel> = Vec::new();
-                    let mut ord_code = String::new();
-                    for qi in &ng.queue {
-                        if ord_code.is_empty() && !qi.order_code.is_empty() {
-                            ord_code = qi.order_code.clone();
-                        }
-                        let matched_sheet = sheet_by_prefix
-                            .iter()
-                            .find(|(pid, _)| pid.starts_with(&qi.id))
-                            .map(|(_, s)| *s)
-                            .unwrap_or(0);
-                        for mut lbl in qi.unit_labels.clone() {
-                            if matched_sheet > 0 {
-                                lbl.sheet_no = matched_sheet;
-                            }
-                            all_labels.push(lbl);
-                        }
-                    }
+                    let (ord_code, all_labels) =
+                        collect_qr_labels_for_export(&ng.queue, ng.result.as_ref());
                     match open_qr_labels_in_browser_with_size(&ord_code, &all_labels, chosen_size) {
                         Ok(p) => studio.notify(
                             format!(
@@ -1186,6 +1682,7 @@ fn draw_sheet_backdrop(
     rect: Rect,
     ng: &NestingGcodeState,
     sheet_box: (f64, f64, f64, f64),
+    edge_margin: f64,
     side: SheetSide,
     is_selected: bool,
 ) -> Rect {
@@ -1222,7 +1719,7 @@ fn draw_sheet_backdrop(
         egui::StrokeKind::Outside,
     );
 
-    let em = ng.nesting_cfg.edge_margin.max(0.0);
+    let em = edge_margin.max(0.0);
     if em > 0.01 && bw > em * 2.0 && bh > em * 2.0 {
         let m0 = world_to_screen(
             rect,
@@ -1251,11 +1748,16 @@ fn draw_sheet_backdrop(
         draw_dashed_line(painter, bl, tl, m_stroke, 6.0, 4.0);
     }
 
+    let kind_lbl = if ng.nesting_cfg.nest_by_wing_size && em <= 0.01 {
+        "Khổ cánh"
+    } else {
+        "Khổ ván"
+    };
     painter.text(
         Pos2::new(sheet_rect.center().x, sheet_rect.top() - 12.0),
         Align2::CENTER_BOTTOM,
         format!(
-            "Khổ ván: {} × {} mm • Mặt {}",
+            "{kind_lbl}: {} × {} mm • Mặt {}",
             fmt_clean(bw),
             fmt_clean(bh),
             side.as_str()
@@ -1542,8 +2044,8 @@ fn build_diagram_cards(res: &ResultOutput) -> (Vec<DiagramSheetCard>, [f64; 4]) 
 
     let mut entries = Vec::new();
     for (li, lay) in res.layouts.iter().enumerate() {
-        let bw = lay.board_width.max(100.0);
-        let bh = lay.board_height.max(100.0);
+        let bw = lay.board_width.max(10.0);
+        let bh = lay.board_height.max(10.0);
         for (si, sh) in lay.sheets.iter().enumerate() {
             entries.push(SheetEntry {
                 layout_idx: li,
@@ -2028,13 +2530,25 @@ fn draw_diagram_all_sheets_canvas(
 
         // Bottom pill caption matching screenshot: `Tấm 01 • TOP • Composite • 1 chi tiết`
         if sheet_rect.width() >= 70.0 {
-            let pill_txt = format!(
-                "Tấm {:02} • {} • {} • {} chi tiết",
-                card.sheet_seq,
-                card.side.as_str(),
-                layout.material,
-                vis_count
-            );
+            let pill_txt = if ng.nesting_cfg.nest_by_wing_size || res.layouts.len() > 1 {
+                format!(
+                    "Tấm {:02} • {} • {}×{} • {} • {} chi tiết",
+                    card.sheet_seq,
+                    card.side.as_str(),
+                    fmt_clean(card.board_w),
+                    fmt_clean(card.board_h),
+                    layout.material,
+                    vis_count
+                )
+            } else {
+                format!(
+                    "Tấm {:02} • {} • {} • {} chi tiết",
+                    card.sheet_seq,
+                    card.side.as_str(),
+                    layout.material,
+                    vis_count
+                )
+            };
             let font_sz = (sheet_rect.width() * 0.046).clamp(9.0, 11.5);
             let galley = painter.layout_no_wrap(pill_txt, bold_font(font_sz), COLOR_INK);
             let pill_w = (galley.size().x + 18.0).min(card_rect.width() - 4.0);
@@ -2238,6 +2752,7 @@ fn draw_preview_canvas(
             rect,
             ng,
             (wx, 0.0, layout.board_width, layout.board_height),
+            layout.edge_margin,
             face_plan.side,
             is_selected,
         );
@@ -2548,7 +3063,7 @@ fn draw_bottom_layer_jobs_panel(
     let fname = ng
         .cached_plan
         .as_ref()
-        .map(|p| emit_sheet_filename(p, ng.active_profile()))
+        .map(|p| ng.current_sheet_nc_filename(p))
         .unwrap_or_else(|| "Sheet.nc".into());
     let board_thickness = ng
         .active_layout_and_sheet()
@@ -2595,9 +3110,11 @@ fn draw_bottom_layer_jobs_panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(mn_secondary_button("Mặc định", 11.0)).clicked() {
                         ng.layer_jobs.clear();
+                        ng.active_profile_mut().saved_layer_jobs.clear();
                         ng.collapsed_tool_groups.clear();
                         ng.sync_layer_jobs(studio);
                         ng.plan_dirty = true;
+                        ng.settings_dirty = true;
                     }
                 });
             });
@@ -2750,6 +3267,7 @@ fn draw_bottom_layer_jobs_panel(
 
     let jobs_scroll_h = ui.available_height().max(60.0);
     let mut jobs_dirty = false;
+    let mut removed_sys_cut = false;
     let mut display_stt = 0usize;
 
     egui::ScrollArea::both()
@@ -3359,21 +3877,24 @@ fn draw_bottom_layer_jobs_panel(
                                                                         ui.set_min_width(COL_DEL);
                                                                         ui.set_max_width(COL_DEL);
                                                                         ui.vertical_centered(|ui| {
-                                                                            if ui
-                                                                                .add_sized(
-                                                                                    [
-                                                                                        COL_DEL - 4.0,
-                                                                                        20.0,
-                                                                                    ],
-                                                                                    mn_danger_button(
-                                                                                        "Xóa", 10.5,
-                                                                                    ),
-                                                                                )
-                                                                                .clicked()
-                                                                            {
-                                                                                job.skip = true;
-                                                                                jobs_dirty = true;
-                                                                            }
+                                                                                if ui
+                                                                                    .add_sized(
+                                                                                        [
+                                                                                            COL_DEL - 4.0,
+                                                                                            20.0,
+                                                                                        ],
+                                                                                        mn_danger_button(
+                                                                                            "Xóa", 10.5,
+                                                                                        ),
+                                                                                    )
+                                                                                    .clicked()
+                                                                                {
+                                                                                    job.skip = true;
+                                                                                    if is_outer || is_mark_sq {
+                                                                                        removed_sys_cut = true;
+                                                                                    }
+                                                                                    jobs_dirty = true;
+                                                                                }
                                                                         });
                                                                     },
                                                                 );
@@ -3388,8 +3909,19 @@ fn draw_bottom_layer_jobs_panel(
                 });
         });
 
+    if removed_sys_cut {
+        let any_sys_active = ng.layer_jobs.iter().any(|j| {
+            (j.layer_name == OUTER_CUT_LAYER_KEY || j.layer_name == MARK_SQUARE_LAYER_KEY)
+                && !j.skip
+        });
+        if !any_sys_active {
+            ng.active_profile_mut().skip_outer_cut = true;
+        }
+    }
     if jobs_dirty {
+        ng.sync_layer_jobs_to_active_profile();
         ng.plan_dirty = true;
+        ng.settings_dirty = true;
     }
 }
 
@@ -3535,6 +4067,59 @@ pub fn draw_nesting_gcode_tab(
                                 });
                         }
 
+                        ui.separator();
+                        let by_wing = ng.nesting_cfg.nest_by_wing_size;
+                        for (val, lbl, tip) in [
+                            (
+                                true,
+                                "Khổ cánh",
+                                "Nesting theo đúng kích thước từng cánh (TOP & BOTTOM chung gốc 0,0 trái dưới)",
+                            ),
+                            (
+                                false,
+                                "Khổ ván",
+                                "Nesting gom theo khổ ván cài đặt trong Cấu Hình CNC",
+                            ),
+                        ] {
+                            let active = by_wing == val;
+                            let btn = if active {
+                                egui::Button::new(
+                                    bold_text(lbl, 11.5).color(COLOR_MINI_ACTIVE_FG),
+                                )
+                                .fill(COLOR_MINI_ACTIVE_BG)
+                                .stroke(Stroke::new(1.2, COLOR_MINI_ACTIVE_BORDER))
+                                .corner_radius(CornerRadius::same(5))
+                            } else {
+                                mn_secondary_button(lbl, 11.5)
+                            };
+                            if ui.add(btn).on_hover_text(tip).clicked() && !active {
+                                ng.set_nest_by_wing_size(val, studio);
+                            }
+                        }
+
+                        ui.separator();
+                        let cut_enabled = ng.outer_and_mark_square_enabled();
+                        let cut_btn = if cut_enabled {
+                            egui::Button::new(
+                                bold_text("Cắt ngoài + Lấy gốc: BẬT", 11.5)
+                                    .color(COLOR_MINI_ACTIVE_FG),
+                            )
+                            .fill(COLOR_MINI_ACTIVE_BG)
+                            .stroke(Stroke::new(1.2, COLOR_MINI_ACTIVE_BORDER))
+                            .corner_radius(CornerRadius::same(5))
+                        } else {
+                            mn_secondary_button("Cắt ngoài + Lấy gốc: TẮT", 11.5)
+                        };
+                        if ui
+                            .add(cut_btn)
+                            .on_hover_text(
+                                "Bật/tắt đồng bộ đường cắt ngoài (MN_OuterCut) và cắt lấy gốc đáy (MN_Smarksquare)",
+                            )
+                            .clicked()
+                        {
+                            ng.set_outer_and_mark_square_enabled(!cut_enabled);
+                        }
+
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.add(mn_secondary_button("Fit", 11.5)).clicked() {
                                 ng.fit_requested = true;
@@ -3569,11 +4154,31 @@ pub fn draw_nesting_gcode_tab(
                     .inner_margin(Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
+                            let mut mat_thick_counts: HashMap<(&str, i64), usize> = HashMap::new();
+                            for lay in &res.layouts {
+                                let tk = (lay.thickness * 10.0).round() as i64;
+                                *mat_thick_counts.entry((lay.material.as_str(), tk)).or_insert(0) +=
+                                    1;
+                            }
+                            let show_layout_dims = ng.nesting_cfg.nest_by_wing_size
+                                || mat_thick_counts.values().any(|&c| c >= 2);
+                            let format_layout_lbl = |lay: &LayoutOutput| {
+                                if show_layout_dims {
+                                    format!(
+                                        "{} ({}mm • {}×{})",
+                                        lay.material,
+                                        fmt_clean(lay.thickness),
+                                        fmt_clean(lay.board_width),
+                                        fmt_clean(lay.board_height)
+                                    )
+                                } else {
+                                    format!("{} ({}mm)", lay.material, fmt_clean(lay.thickness))
+                                }
+                            };
                             if res.layouts.len() <= 2 {
                                 for (li, lay) in res.layouts.iter().enumerate() {
                                     let active = ng.selected_layout_idx == li;
-                                    let lbl =
-                                        format!("{} ({}mm)", lay.material, fmt_clean(lay.thickness));
+                                    let lbl = format_layout_lbl(lay);
                                     let btn = if active {
                                         egui::Button::new(bold_text(&lbl, 11.5).color(Color32::WHITE))
                                             .fill(COLOR_PRIMARY)
@@ -3597,21 +4202,13 @@ pub fn draw_nesting_gcode_tab(
                                     .selected_layout_idx
                                     .min(res.layouts.len().saturating_sub(1));
                                 let mut picked_li = cur_li;
-                                let cur_mat_lbl = format!(
-                                    "{} ({}mm)",
-                                    res.layouts[cur_li].material,
-                                    fmt_clean(res.layouts[cur_li].thickness)
-                                );
+                                let cur_mat_lbl = format_layout_lbl(&res.layouts[cur_li]);
                                 egui::ComboBox::from_id_salt("ng_material_list")
-                                    .width(155.0)
+                                    .width(210.0)
                                     .selected_text(cur_mat_lbl)
                                     .show_ui(ui, |ui| {
                                         for (li, lay) in res.layouts.iter().enumerate() {
-                                            let lbl = format!(
-                                                "{} ({}mm)",
-                                                lay.material,
-                                                fmt_clean(lay.thickness)
-                                            );
+                                            let lbl = format_layout_lbl(lay);
                                             ui.selectable_value(&mut picked_li, li, lbl);
                                         }
                                     });
@@ -4022,7 +4619,9 @@ mod tests {
         let bp = ng.cached_bottom_plan.as_ref().expect("bottom plan cached");
         assert_eq!(tp.side, SheetSide::Top);
         assert_eq!(bp.side, SheetSide::Bottom);
-        assert!(ng.cached_gcode.contains("Mat: TOP"));
+        let top_nc = ng.cached_gcode.clone();
+        assert!(!top_nc.is_empty());
+        assert!(!top_nc.contains('(') && !top_nc.contains(')'));
 
         ng.selected_side = SheetSide::Bottom;
         ng.plan_dirty = true;
@@ -4031,7 +4630,9 @@ mod tests {
             ng.cached_plan.as_ref().map(|p| p.side),
             Some(SheetSide::Bottom)
         );
-        assert!(ng.cached_gcode.contains("Mat: BOTTOM"));
+        assert!(!ng.cached_gcode.is_empty());
+        assert!(!ng.cached_gcode.contains('(') && !ng.cached_gcode.contains(')'));
+        assert_ne!(ng.cached_gcode, top_nc);
     }
 
     #[test]
@@ -4229,5 +4830,612 @@ mod tests {
         assert_eq!(op_kind_color(OpKind::Pocket), COLOR_POCKET);
         assert_eq!(op_kind_color(OpKind::Drill), COLOR_POCKET);
         assert_eq!(op_kind_color(OpKind::MarkSquare), Color32::from_rgb(239, 68, 68));
+    }
+
+    #[test]
+    fn toggle_outer_and_mark_square_syncs_profile_layer_jobs_and_gcode() {
+        let mut studio = StudioState::load_initial();
+        let mut ng = NestingGcodeState::from_loaded(
+            vec![CncProfile::default_composite_cnc()],
+            0,
+            String::new(),
+        );
+        ng.add_door_from_studio(&mut studio);
+        let job = build_nesting_job(&ng.queue, &ng.nesting_cfg);
+        let cancel = AtomicBool::new(false);
+        let res = run_nesting_job(&job, &cancel, |_, _| {});
+        assert!(res.ok);
+        ng.result = Some(res);
+        ng.sync_layer_jobs(&studio);
+        ng.plan_dirty = true;
+        ng.ensure_plan_up_to_date();
+
+        assert!(ng.outer_and_mark_square_enabled());
+        assert!(
+            ng.cached_top_plan
+                .as_ref()
+                .expect("top")
+                .operations
+                .iter()
+                .any(|o| matches!(o.kind, OpKind::OuterCut | OpKind::OuterCutCw | OpKind::CommonLine))
+        );
+        assert!(
+            ng.cached_bottom_plan
+                .as_ref()
+                .expect("bot")
+                .operations
+                .iter()
+                .any(|o| o.kind == OpKind::MarkSquare)
+        );
+
+        ng.set_outer_and_mark_square_enabled(false);
+        assert!(!ng.outer_and_mark_square_enabled());
+        assert!(ng.active_profile().skip_outer_cut);
+        for j in &ng.layer_jobs {
+            if j.layer_name == OUTER_CUT_LAYER_KEY || j.layer_name == MARK_SQUARE_LAYER_KEY {
+                assert!(j.skip, "{} should be skipped", j.layer_name);
+            }
+        }
+        ng.selected_side = SheetSide::Top;
+        ng.ensure_plan_up_to_date();
+        assert!(
+            !ng.cached_top_plan
+                .as_ref()
+                .expect("top")
+                .operations
+                .iter()
+                .any(|o| matches!(o.kind, OpKind::OuterCut | OpKind::OuterCutCw | OpKind::CommonLine))
+        );
+        assert!(!ng.cached_gcode.contains(OUTER_CUT_LAYER_KEY));
+
+        ng.selected_side = SheetSide::Bottom;
+        ng.plan_dirty = true;
+        ng.ensure_plan_up_to_date();
+        assert!(
+            !ng.cached_bottom_plan
+                .as_ref()
+                .expect("bot")
+                .operations
+                .iter()
+                .any(|o| o.kind == OpKind::MarkSquare)
+        );
+        assert!(!ng.cached_gcode.contains(MARK_SQUARE_LAYER_KEY));
+
+        ng.set_outer_and_mark_square_enabled(true);
+        assert!(ng.outer_and_mark_square_enabled());
+        assert!(!ng.active_profile().skip_outer_cut);
+        ng.selected_side = SheetSide::Top;
+        ng.plan_dirty = true;
+        ng.ensure_plan_up_to_date();
+        assert!(
+            ng.cached_top_plan
+                .as_ref()
+                .expect("top")
+                .operations
+                .iter()
+                .any(|o| matches!(o.kind, OpKind::OuterCut | OpKind::OuterCutCw | OpKind::CommonLine))
+        );
+        assert!(
+            ng.cached_bottom_plan
+                .as_ref()
+                .expect("bot")
+                .operations
+                .iter()
+                .any(|o| o.kind == OpKind::MarkSquare)
+        );
+    }
+
+    fn parse_zip_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut pos = 0usize;
+        while pos + 4 <= bytes.len() {
+            let sig = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+            if sig != 0x0403_4b50 {
+                break;
+            }
+            let flags = u16::from_le_bytes(bytes[pos + 6..pos + 8].try_into().unwrap());
+            assert_ne!(flags & 0x0800, 0, "UTF-8 flag must be set");
+            let method = u16::from_le_bytes(bytes[pos + 8..pos + 10].try_into().unwrap());
+            assert_eq!(method, 0, "expected STORE method");
+            let comp_size = u32::from_le_bytes(bytes[pos + 18..pos + 22].try_into().unwrap()) as usize;
+            let name_len = u16::from_le_bytes(bytes[pos + 26..pos + 28].try_into().unwrap()) as usize;
+            let extra_len = u16::from_le_bytes(bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let name_start = pos + 30;
+            let data_start = name_start + name_len + extra_len;
+            let data_end = data_start + comp_size;
+            let name = String::from_utf8(bytes[name_start..name_start + name_len].to_vec())
+                .expect("valid utf8 entry name");
+            assert!(!name.contains('\\'), "zip path must use '/': {name}");
+            assert!(
+                seen.insert(name.to_ascii_lowercase()),
+                "duplicate zip entry: {name}"
+            );
+            out.push((name, bytes[data_start..data_end].to_vec()));
+            pos = data_end;
+        }
+        assert!(pos + 4 <= bytes.len());
+        assert_eq!(
+            u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()),
+            0x0201_4b50,
+            "expected Central Directory Header"
+        );
+        let eocd_pos = bytes.len() - 22;
+        assert_eq!(
+            u32::from_le_bytes(bytes[eocd_pos..eocd_pos + 4].try_into().unwrap()),
+            0x0605_4b50,
+            "expected End of Central Directory"
+        );
+        let entry_count = u16::from_le_bytes(bytes[eocd_pos + 10..eocd_pos + 12].try_into().unwrap()) as usize;
+        assert_eq!(entry_count, out.len());
+        out
+    }
+
+    #[test]
+    fn export_zip_order_uses_catalog_door_codes_and_includes_qr_labels() {
+        let tpls = mn_door_model::load_bundled_library().expect("load bundled library");
+        let mut tpl_w1 = tpls.iter().find(|t| t.id == "tpl_w1").cloned().unwrap();
+        tpl_w1.params.width = 688.0;
+        tpl_w1.params.height = 2179.0;
+        tpl_w1.params.frame_depth = 100.0;
+        mn_door_model::apply_formulas_to_template(&mut tpl_w1);
+
+        let mut tpl_f4 = tpls.iter().find(|t| t.id == "tpl_f4").cloned().unwrap();
+        tpl_f4.params.width = 838.0;
+        tpl_f4.params.height = 2179.0;
+        tpl_f4.params.frame_depth = 122.0;
+        mn_door_model::apply_formulas_to_template(&mut tpl_f4);
+
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+
+        let mut q1 = DoorQueueItem::from_template("door_1".into(), &tpl_w1, "Composite".into(), 2);
+        q1.name = "W1-100-7502200".into();
+        q1.order_code = "CH-2601".into();
+        q1.unit_labels = (1..=2)
+            .map(|seq| UnitQrLabel {
+                unit_code: format!("CH-2601-D01-{seq:02}/02"),
+                qr_url: format!("https://example.workers.dev/s/W1_{seq}"),
+                order_code: "CH-2601".into(),
+                customer_name: "Khách A".into(),
+                door_code: "W1-100-7502200".into(),
+                dims_text: "688×2179mm".into(),
+                color_code: String::new(),
+                open_dir: "Trái".into(),
+                lock_type: "Khóa tròn".into(),
+                sheet_no: 0,
+            })
+            .collect();
+
+        let mut q2 = DoorQueueItem::from_template("door_2".into(), &tpl_f4, "W18".into(), 1);
+        q2.name = "F4-122-9002200-W18".into();
+        q2.order_code = "CH-2601".into();
+        q2.unit_labels = vec![UnitQrLabel {
+            unit_code: "CH-2601-D02-01/01".into(),
+            qr_url: "https://example.workers.dev/s/F4_1".into(),
+            order_code: "CH-2601".into(),
+            customer_name: "Khách A".into(),
+            door_code: "F4-122-9002200-W18".into(),
+            dims_text: "838×2179mm".into(),
+            color_code: "W18".into(),
+            open_dir: "Phải".into(),
+            lock_type: "Khóa gạt".into(),
+            sheet_no: 0,
+        }];
+
+        let queue = vec![q1, q2];
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let job = build_nesting_job(&queue, &cfg);
+        let cancel = AtomicBool::new(false);
+        let res = run_nesting_job(&job, &cancel, |_, _| {});
+        assert!(res.ok);
+
+        let bundle = build_gcode_export_zip(&queue, &res, &profile, &[]);
+        assert_eq!(bundle.default_zip_name, "CH-2601.zip");
+        assert_eq!(bundle.sheet_count, 3);
+        assert_eq!(bundle.label_count, 3);
+
+        let entries = parse_zip_entries(&bundle.zip_bytes);
+        let names: HashSet<String> = entries.iter().map(|(n, _)| n.clone()).collect();
+        for expected in [
+            "Gcode/01_W1-100-7502200_T.nc",
+            "Gcode/01_W1-100-7502200_B.nc",
+            "Gcode/02_W1-100-7502200_T.nc",
+            "Gcode/02_W1-100-7502200_B.nc",
+            "Gcode/03_F4-122-9002200-W18_T.nc",
+            "Gcode/03_F4-122-9002200-W18_B.nc",
+            "In_Tem/Tem_QR_CH-2601_80x80.html",
+        ] {
+            assert!(names.contains(expected), "missing {expected} in {names:?}");
+        }
+
+        for (name, data) in &entries {
+            if name.ends_with(".nc") {
+                let text = String::from_utf8(data.clone()).unwrap();
+                assert!(!text.contains('(') && !text.contains(')'), "comment found in {name}");
+            }
+        }
+        let html = String::from_utf8(
+            entries
+                .iter()
+                .find(|(n, _)| n == "In_Tem/Tem_QR_CH-2601_80x80.html")
+                .unwrap()
+                .1
+                .clone(),
+        )
+        .unwrap();
+        assert!(html.contains("MnQrSvg"));
+        assert!(html.contains("CH-2601-D01-01/02"));
+        assert!(html.contains("CH-2601-D01-02/02"));
+        assert!(html.contains("CH-2601-D02-01/01"));
+    }
+
+    #[test]
+    fn export_zip_free_studio_builds_catalog_code_and_respects_value_zero() {
+        let tpls = mn_door_model::load_bundled_library().expect("load bundled library");
+        let mut tpl = tpls.iter().find(|t| t.id == "tpl_w1").cloned().unwrap();
+        tpl.name = "W1 - Cửa phẳng".into();
+        tpl.params.frame_depth = 100.0;
+        let (dw, dh) = tpl.params.opening_deductions();
+        tpl.params.width = 750.0 - dw;
+        tpl.params.height = 2200.0 - dh;
+        mn_door_model::apply_formulas_to_template(&mut tpl);
+
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+
+        // Case A: valid frame_depth=100, material="Composite" must NOT append "-COMPOSITE"
+        let queue_ok = vec![DoorQueueItem::from_template(
+            "door_1".into(),
+            &tpl,
+            "Composite".into(),
+            1,
+        )];
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let cancel = AtomicBool::new(false);
+        let res_ok = run_nesting_job(&build_nesting_job(&queue_ok, &cfg), &cancel, |_, _| {});
+        let bundle_ok = build_gcode_export_zip(&queue_ok, &res_ok, &profile, &[]);
+        assert_eq!(bundle_ok.default_zip_name, "W1-100-7502200.zip");
+        let entries_ok = parse_zip_entries(&bundle_ok.zip_bytes);
+        assert!(entries_ok.iter().any(|(n, _)| n == "Gcode/01_W1-100-7502200_T.nc"));
+        assert!(entries_ok.iter().any(|(n, _)| n == "Gcode/01_W1-100-7502200_B.nc"));
+        assert!(entries_ok.iter().any(|(n, _)| n == "In_Tem/Tem_QR_W1-100-7502200_80x80.html"));
+        assert!(!entries_ok.iter().any(|(n, _)| n.to_ascii_uppercase().contains("COMPOSITE")));
+
+        // Case B: Value = 0 (frame_depth = 0.0) must NOT fabricate "-100-"
+        let mut tpl_zero = tpl.clone();
+        tpl_zero.params.frame_depth = 0.0;
+        let queue_zero = vec![DoorQueueItem::from_template(
+            "door_1".into(),
+            &tpl_zero,
+            "Composite".into(),
+            1,
+        )];
+        let res_zero = run_nesting_job(&build_nesting_job(&queue_zero, &cfg), &cancel, |_, _| {});
+        let bundle_zero = build_gcode_export_zip(&queue_zero, &res_zero, &profile, &[]);
+        let entries_zero = parse_zip_entries(&bundle_zero.zip_bytes);
+        assert!(entries_zero.iter().any(|(n, _)| n.starts_with("Gcode/") && n.ends_with(".nc")));
+        assert!(entries_zero.iter().any(|(n, _)| n.starts_with("In_Tem/") && n.ends_with(".html")));
+        assert!(!entries_zero.iter().any(|(n, _)| n.contains("W1-100-")));
+    }
+
+    #[test]
+    fn placement_queue_ref_exact_match_prevents_door1_door10_collision() {
+        assert_eq!(parse_placement_queue_ref("door_10_p1"), Some(("door_10", 1)));
+        assert_eq!(parse_placement_queue_ref("door_1_p2"), Some(("door_1", 2)));
+        assert_eq!(parse_placement_queue_ref("bad_id"), None);
+
+        let mut tpl = mn_door_model::load_bundled_library()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "tpl_w1")
+            .unwrap();
+        mn_door_model::apply_formulas_to_template(&mut tpl);
+        let q1 = DoorQueueItem::from_template("door_1".into(), &tpl, "Composite".into(), 1);
+        let q10 = DoorQueueItem::from_template("door_10".into(), &tpl, "Composite".into(), 1);
+        let queue = vec![q1, q10];
+        let map: HashMap<&str, &DoorQueueItem> =
+            queue.iter().map(|qi| (qi.id.as_str(), qi)).collect();
+
+        let pl = PlacementOutput {
+            entity_id: "door_10_p1".into(),
+            id: "door_10_p1".into(),
+            name: None,
+            x: 0.0,
+            y: 0.0,
+            rotation_degrees: 0.0,
+            base_rotation_degrees: None,
+            width: 800.0,
+            height: 2000.0,
+            packed_width: 800.0,
+            packed_height: 2000.0,
+            area: 1_600_000.0,
+            contour: vec![],
+            holes: None,
+            draw_layers: None,
+            color: None,
+            manual_cluster_macro: None,
+            manual_cluster_children: None,
+            logical_part_count: None,
+            has_grain_label: None,
+            grain_arrow_degrees: None,
+            grain_locked: None,
+            free_rotation: None,
+            small_part: None,
+            small_part_clearance: None,
+            small_part_edge_protected: None,
+            two_sided: Some(true),
+        };
+        let matched = lookup_placement_queue(&pl, &map).expect("must match door_10");
+        assert_eq!(matched.0.id, "door_10");
+        assert_eq!(matched.1, 1);
+    }
+
+    #[test]
+    fn export_zip_normalizes_legacy_code_and_vietnamese_title_to_catalog_code() {
+        let tpls = mn_door_model::load_bundled_library().expect("load bundled library");
+        let mut tpl_w1 = tpls.iter().find(|t| t.id == "tpl_w1").cloned().unwrap();
+        tpl_w1.params.frame_depth = 100.0;
+        let (dw1, dh1) = tpl_w1.params.opening_deductions();
+        tpl_w1.params.width = 750.0 - dw1;
+        tpl_w1.params.height = 2200.0 - dh1;
+        mn_door_model::apply_formulas_to_template(&mut tpl_w1);
+
+        let mut tpl_f4 = tpls.iter().find(|t| t.id == "tpl_f4").cloned().unwrap();
+        tpl_f4.params.frame_depth = 100.0;
+        let (dw2, dh2) = tpl_f4.params.opening_deductions();
+        tpl_f4.params.width = 900.0 - dw2;
+        tpl_f4.params.height = 2200.0 - dh2;
+        mn_door_model::apply_formulas_to_template(&mut tpl_f4);
+
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+
+        let mut q1 = DoorQueueItem::from_template("door_1".into(), &tpl_w1, "Composite".into(), 3);
+        q1.name = "CH-PHANG-02".into();
+        q1.order_code = "CH-2602".into();
+        q1.unit_labels = (1..=3)
+            .map(|seq| UnitQrLabel {
+                unit_code: format!("CH-2602-D01-{seq:02}/03"),
+                qr_url: format!("https://example.workers.dev/s/LEG_{seq}"),
+                order_code: "CH-2602".into(),
+                customer_name: "Khách B".into(),
+                door_code: "CH-PHANG-02".into(),
+                dims_text: "750×2200mm".into(),
+                color_code: "W18".into(),
+                open_dir: "Trái".into(),
+                lock_type: "Khóa tròn".into(),
+                sheet_no: 0,
+            })
+            .collect();
+
+        let mut q2 = DoorQueueItem::from_template(
+            "door_2".into(),
+            &tpl_f4,
+            "CH06 - W18 · Khổ 840".into(),
+            3,
+        );
+        q2.name = "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)".into();
+        q2.order_code = "CH-2602".into();
+        q2.unit_labels = (1..=3)
+            .map(|seq| UnitQrLabel {
+                unit_code: format!("CH-2602-D02-{seq:02}/03"),
+                qr_url: format!("https://example.workers.dev/s/F4_{seq}"),
+                order_code: "CH-2602".into(),
+                customer_name: "Khách B".into(),
+                door_code: "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)".into(),
+                dims_text: "900×2200mm".into(),
+                color_code: String::new(),
+                open_dir: "Phải".into(),
+                lock_type: "Khóa gạt".into(),
+                sheet_no: 0,
+            })
+            .collect();
+
+        let queue = vec![q1, q2];
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let cancel = AtomicBool::new(false);
+        let res = run_nesting_job(&build_nesting_job(&queue, &cfg), &cancel, |_, _| {});
+        assert!(res.ok);
+
+        let bundle = build_gcode_export_zip(&queue, &res, &profile, &[]);
+        let entries = parse_zip_entries(&bundle.zip_bytes);
+        let names: HashSet<String> = entries.iter().map(|(n, _)| n.clone()).collect();
+        // `BTreeMap` orders "CH06 - W18 · Khổ 840" (F4) before "Composite" (W1)
+        for seq in 1..=3 {
+            let f_top = format!("Gcode/{seq:02}_F4-100-9002200-W18_T.nc");
+            let f_bot = format!("Gcode/{seq:02}_F4-100-9002200-W18_B.nc");
+            let w_seq = seq + 3;
+            let w_top = format!("Gcode/{w_seq:02}_W1-100-7502200-W18_T.nc");
+            let w_bot = format!("Gcode/{w_seq:02}_W1-100-7502200-W18_B.nc");
+            assert!(names.contains(&f_top), "missing {f_top} in {names:?}");
+            assert!(names.contains(&f_bot), "missing {f_bot} in {names:?}");
+            assert!(names.contains(&w_top), "missing {w_top} in {names:?}");
+            assert!(names.contains(&w_bot), "missing {w_bot} in {names:?}");
+        }
+        assert!(
+            !names.iter().any(|n| n.contains("CH-PHANG-02")),
+            "legacy code leaked into zip: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.contains("Cửa phẳng")),
+            "Vietnamese title leaked into zip: {names:?}"
+        );
+    }
+
+    #[test]
+    fn nc_filename_stt_padding_multipart_single_side_and_ui_sync() {
+        let make_pl = |id: &str| PlacementOutput {
+            entity_id: id.into(),
+            id: id.into(),
+            name: None,
+            x: 0.0,
+            y: 0.0,
+            rotation_degrees: 0.0,
+            base_rotation_degrees: None,
+            width: 800.0,
+            height: 2000.0,
+            packed_width: 800.0,
+            packed_height: 2000.0,
+            area: 1_600_000.0,
+            contour: vec![],
+            holes: None,
+            draw_layers: None,
+            color: None,
+            manual_cluster_macro: None,
+            manual_cluster_children: None,
+            logical_part_count: None,
+            has_grain_label: None,
+            grain_arrow_degrees: None,
+            grain_locked: None,
+            free_rotation: None,
+            small_part: None,
+            small_part_clearance: None,
+            small_part_edge_protected: None,
+            two_sided: Some(false),
+        };
+
+        let tpls = mn_door_model::load_bundled_library().expect("load bundled library");
+        let mut tpl_w1 = tpls.iter().find(|t| t.id == "tpl_w1").cloned().unwrap();
+        tpl_w1.params.frame_depth = 100.0;
+        let (dw1, dh1) = tpl_w1.params.opening_deductions();
+        tpl_w1.params.width = 750.0 - dw1;
+        tpl_w1.params.height = 2200.0 - dh1;
+        mn_door_model::apply_formulas_to_template(&mut tpl_w1);
+
+        let mut tpl_f4 = tpls.iter().find(|t| t.id == "tpl_f4").cloned().unwrap();
+        tpl_f4.params.frame_depth = 100.0;
+        let (dw2, dh2) = tpl_f4.params.opening_deductions();
+        tpl_f4.params.width = 900.0 - dw2;
+        tpl_f4.params.height = 2200.0 - dh2;
+        mn_door_model::apply_formulas_to_template(&mut tpl_f4);
+
+        let q1 = DoorQueueItem::from_template("door_1".into(), &tpl_w1, "Composite".into(), 2);
+        let q2 = DoorQueueItem::from_template("door_2".into(), &tpl_f4, "W18".into(), 1);
+        let queue = vec![q1, q2];
+        let qmap: HashMap<&str, &DoorQueueItem> =
+            queue.iter().map(|qi| (qi.id.as_str(), qi)).collect();
+
+        // Dynamic padding when total_sheets >= 100
+        let single_sh = SheetOutput {
+            index: 1,
+            utilization: 50.0,
+            used_percent: 50.0,
+            placements: vec![make_pl("door_1_p1")],
+        };
+        let (s1, e1) = resolve_sheet_nc_base_stem(&single_sh, &qmap, "001-Composite_BOTTOM.nc", 1, 105);
+        assert_eq!(format_sheet_nc_filename(&s1, SheetSide::Top, &e1), "001_W1-100-7502200_T.nc");
+        let (s100, e100) = resolve_sheet_nc_base_stem(&single_sh, &qmap, "100-Composite.nc", 100, 105);
+        assert_eq!(format_sheet_nc_filename(&s100, SheetSide::Bottom, &e100), "100_W1-100-7502200_B.nc");
+
+        // Fallback strips _BOTTOM so we never emit _BOTTOM_B
+        let empty_sh = SheetOutput {
+            index: 1,
+            utilization: 0.0,
+            used_percent: 0.0,
+            placements: vec![],
+        };
+        let (sf, ef) = resolve_sheet_nc_base_stem(&empty_sh, &qmap, "001-Composite_BOTTOM.nc", 1, 1);
+        assert_eq!(format_sheet_nc_filename(&sf, SheetSide::Bottom, &ef), "01_001-Composite_B.nc");
+
+        // Multi-part sheet: no `01_S01_` duplication
+        let same_multi = SheetOutput {
+            index: 1,
+            utilization: 80.0,
+            used_percent: 80.0,
+            placements: vec![make_pl("door_1_p1"), make_pl("door_1_p2")],
+        };
+        let (sm1, em1) = resolve_sheet_nc_base_stem(&same_multi, &qmap, "001.nc", 1, 2);
+        assert_eq!(format_sheet_nc_filename(&sm1, SheetSide::Top, &em1), "01_W1-100-7502200_x2_T.nc");
+
+        let mixed_multi = SheetOutput {
+            index: 2,
+            utilization: 80.0,
+            used_percent: 80.0,
+            placements: vec![make_pl("door_1_p1"), make_pl("door_2_p1")],
+        };
+        let (sm2, em2) = resolve_sheet_nc_base_stem(&mixed_multi, &qmap, "002.nc", 2, 2);
+        let mixed_name = format_sheet_nc_filename(&sm2, SheetSide::Top, &em2);
+        assert_eq!(mixed_name, "02_W1-100-7502200_F4-100-9002200-W18_T.nc");
+        assert!(!mixed_name.contains("S02_"));
+
+        // Single-sided door ZIP only emits _T.nc (no _B.nc)
+        let mut q_one = DoorQueueItem::from_template("door_1".into(), &tpl_w1, "Composite".into(), 1);
+        q_one.two_sided = false;
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let cancel = AtomicBool::new(false);
+        let mut res_one = run_nesting_job(&build_nesting_job(&[q_one.clone()], &cfg), &cancel, |_, _| {});
+        for p in &mut res_one.layouts[0].sheets[0].placements {
+            p.two_sided = Some(false);
+            if let Some(layers) = p.draw_layers.as_mut() {
+                for l in layers {
+                    l.side = Some("top".into());
+                }
+            }
+        }
+        let bundle_one = build_gcode_export_zip(&[q_one.clone()], &res_one, &profile, &[]);
+        let names_one: HashSet<String> = parse_zip_entries(&bundle_one.zip_bytes)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert!(names_one.contains("Gcode/01_W1-100-7502200_T.nc"));
+        assert!(!names_one.contains("Gcode/01_W1-100-7502200_B.nc"));
+
+        // UI helper matches ZIP 1:1 for both TOP and BOTTOM
+        let mut ng = NestingGcodeState::from_loaded(vec![profile.clone()], 0, String::new());
+        ng.queue = vec![DoorQueueItem::from_template("door_1".into(), &tpl_w1, "Composite".into(), 1)];
+        let res_two = run_nesting_job(&build_nesting_job(&ng.queue, &cfg), &cancel, |_, _| {});
+        ng.result = Some(res_two);
+        ng.selected_side = SheetSide::Top;
+        ng.plan_dirty = true;
+        ng.ensure_plan_up_to_date();
+        let top_fname = ng.current_sheet_nc_filename(ng.cached_plan.as_ref().unwrap());
+        assert_eq!(top_fname, "01_W1-100-7502200_T.nc");
+
+        ng.selected_side = SheetSide::Bottom;
+        ng.plan_dirty = true;
+        ng.ensure_plan_up_to_date();
+        let bot_fname = ng.current_sheet_nc_filename(ng.cached_plan.as_ref().unwrap());
+        assert_eq!(bot_fname, "01_W1-100-7502200_B.nc");
+    }
+
+    #[test]
+    fn sync_layer_jobs_restores_saved_profile_overrides_and_marks_dirty() {
+        let studio = StudioState::load_initial();
+        let mut ng = NestingGcodeState::from_loaded(
+            vec![CncProfile::default_composite_cnc()],
+            0,
+            String::new(),
+        );
+        ng.sync_layer_jobs(&studio);
+        assert!(!ng.layer_jobs.is_empty());
+
+        let first_name = ng.layer_jobs[0].layer_name.clone();
+        ng.layer_jobs[0].tool_number = "T2".into();
+        ng.layer_jobs[0].depth_mm = 0.0;
+        ng.layer_jobs[0].priority_first = true;
+        ng.layer_jobs[0].corner_sweep = true;
+        ng.sync_layer_jobs_to_active_profile();
+        ng.set_outer_and_mark_square_enabled(false);
+        assert!(ng.settings_dirty);
+
+        // Simulate restart with fresh state loaded from persisted profiles.
+        let persisted = ng.profiles.clone();
+        let mut reloaded = NestingGcodeState::from_loaded(persisted, 0, String::new());
+        reloaded.sync_layer_jobs(&studio);
+
+        let restored = reloaded
+            .layer_jobs
+            .iter()
+            .find(|j| j.layer_name == first_name)
+            .expect("restored layer job");
+        assert_eq!(restored.tool_number, "T2");
+        assert_eq!(restored.depth_mm, 0.0);
+        assert!(restored.priority_first);
+        assert!(restored.corner_sweep);
+        assert!(reloaded.active_profile().skip_outer_cut);
+        assert!(!reloaded.outer_and_mark_square_enabled());
     }
 }

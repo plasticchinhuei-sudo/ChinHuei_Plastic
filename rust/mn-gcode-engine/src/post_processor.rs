@@ -93,6 +93,24 @@ pub fn emit_sheet_filename(plan: &SheetToolpathPlan, profile: &CncProfile) -> St
     {
         safe.push_str(".nc");
     }
+    if profile.nest_by_wing_size {
+        let size_tag = format!(
+            "{}x{}",
+            fmt_compact(plan.board_width),
+            fmt_compact(plan.board_height)
+        );
+        if !safe
+            .to_ascii_lowercase()
+            .contains(&size_tag.to_ascii_lowercase())
+        {
+            let suffix = format!("_{size_tag}");
+            if let Some(dot) = safe.rfind('.') {
+                safe.insert_str(dot, &suffix);
+            } else {
+                safe.push_str(&suffix);
+            }
+        }
+    }
     if plan.side.is_bottom()
         && !raw_tpl.contains("[SIDE]")
         && !safe.to_ascii_uppercase().contains("BOTTOM")
@@ -123,24 +141,6 @@ pub fn emit_sheet_gcode(
         project: project_name,
         machine: &profile.name,
     };
-
-    let _ = writeln!(
-        out,
-        "(MN_Door CNC G-code | Tam {:03} | Mat: {} | Vat lieu: {} {}mm | May: {})",
-        plan.sheet_index.max(1),
-        side_str,
-        plan.material,
-        fmt_compact(plan.thickness),
-        profile.name
-    );
-    let _ = writeln!(
-        out,
-        "(Kho van: {}x{}mm | Goc Z: {} | Goc XY: {})",
-        fmt_compact(plan.board_width),
-        fmt_compact(plan.board_height),
-        profile.z_origin,
-        profile.gcode_coordinate_origin
-    );
 
     let header_raw = if plan.side.is_bottom() {
         if !profile.header_bottom.trim().is_empty() {
@@ -209,15 +209,6 @@ pub fn emit_sheet_gcode(
             active_close = Some(op.tool.close.clone());
             last_f = f64::NAN;
         }
-
-        let _ = writeln!(
-            out,
-            "(STT {} | {} | {} | {})",
-            op.stt,
-            op.part_name,
-            op.kind.label(),
-            op.layer_name
-        );
 
         for mv in &op.moves {
             match *mv {
@@ -326,8 +317,8 @@ pub fn export_sheet_dxf(layout: &LayoutOutput, sheet: &SheetOutput) -> String {
     out.push_str("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n");
     out.push_str("0\nSECTION\n2\nENTITIES\n");
 
-    let bw = layout.board_width.max(100.0);
-    let bh = layout.board_height.max(100.0);
+    let bw = layout.board_width.max(10.0);
+    let bh = layout.board_height.max(10.0);
     write_dxf_polyline(
         &mut out,
         "MN_Sheet",

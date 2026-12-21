@@ -1752,13 +1752,13 @@ mod tests {
         assert_eq!(studio.working.name, "CH-PHANG-02");
         assert!((studio.working.params.width - exp_w).abs() < 1e-6);
         assert!((studio.working.params.height - exp_h).abs() < 1e-6);
-        assert!((studio.working.params.frame_depth - 120.0).abs() < 1e-6);
+        assert!((studio.working.params.frame_depth - 160.0).abs() < 1e-6);
 
         // User picks another template on the left panel with completely different dims
         if studio.templates.len() > 1 {
             studio.select_template(1);
         }
-        studio.working.name = "ThuVienCanh-001".into();
+        studio.working.name = "T01 - Cửa phẳng nẹp kim loại 1 sọc".into();
         studio.working.params.width = 777.0;
         studio.working.params.height = 1999.0;
         studio.working.params.frame_depth = 100.0;
@@ -1767,7 +1767,7 @@ mod tests {
         assert_eq!(studio.working.name, "CH-PHANG-02");
         assert!((studio.working.params.width - exp_w).abs() < 1e-6);
         assert!((studio.working.params.height - exp_h).abs() < 1e-6);
-        assert!((studio.working.params.frame_depth - 120.0).abs() < 1e-6);
+        assert!((studio.working.params.frame_depth - 160.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1812,13 +1812,14 @@ mod tests {
         let cloud = CloudSyncState::new(eframe::egui::Context::default());
         let orders = CloudOrderState::new();
 
-        let i1 = sample_item(401, 1, "CH-CUSTOM-01", 920.0, 2220.0);
-        let i2 = sample_item(402, 2, "CH-PHANG-02", 850.0, 2100.0);
+        let i1 = sample_item(401, 1, "T01", 920.0, 2220.0);
+        let i2 = sample_item(402, 2, "W1", 850.0, 2100.0);
         let ord = sample_order(40, "CH-40", vec![i1, i2]);
 
         gate.enter_order(&ord, &mut studio);
         studio.working.params.thickness = 44.0;
         let orig_shapes = studio.working.shapes.len();
+        assert!(orig_shapes > 0);
         if let Some(first_shape) = studio.working.shapes.first().cloned() {
             let mut extra = first_shape;
             extra.id = "custom_cad_line_test".into();
@@ -1829,7 +1830,7 @@ mod tests {
 
         // Switch back to item #1 -> restores saved standard template with custom line + 44mm thickness
         gate.select_item_for_production(0, &mut studio);
-        assert_eq!(studio.working.name, "CH-CUSTOM-01");
+        assert_eq!(studio.working.name, "T01");
         assert!((studio.working.params.thickness - 44.0).abs() < 1e-6);
         assert_eq!(studio.working.shapes.len(), orig_shapes + 1);
     }
@@ -1843,7 +1844,7 @@ mod tests {
         let cloud = CloudSyncState::new(eframe::egui::Context::default());
         let mut orders = CloudOrderState::new();
 
-        // Case (a)/(b): Row 1 (906x2194, wall 150 -> KB 120) and Row 2 (910x2210, wall 120 -> KB 100)
+        // Case (a)/(b): Row 1 (906x2194, wall 150 -> KB 160) and Row 2 (910x2210, wall 120 -> KB 122)
         let mut i1 = sample_item(501, 1, "CH-PHANG-02", 906.0, 2194.0);
         i1.wall_thick = 150.0;
         let mut i2 = sample_item(502, 2, "Cửa phẳng hút huỳnh (Huỳnh cổ điển 6 ô)", 910.0, 2210.0);
@@ -1865,14 +1866,14 @@ mod tests {
         assert_eq!(studio.working.params.opening_dims(), (906.0, 2194.0));
         assert!((studio.working.params.width - 830.0).abs() < 1e-6);
         assert!((studio.working.params.height - 2150.0).abs() < 1e-6);
-        assert!((studio.working.params.frame_depth - 120.0).abs() < 1e-6);
+        assert!((studio.working.params.frame_depth - 160.0).abs() < 1e-6);
 
-        // Switch to row #2 -> must display Ô chờ 910x2210, Cánh 834x2166, KB 100
+        // Switch to row #2 -> must display Ô chờ 910x2210, Cánh 834x2166, KB 122
         gate.select_item_for_production(1, &mut studio);
         assert_eq!(studio.working.params.opening_dims(), (910.0, 2210.0));
         assert!((studio.working.params.width - 834.0).abs() < 1e-6);
         assert!((studio.working.params.height - 2166.0).abs() < 1e-6);
-        assert!((studio.working.params.frame_depth - 100.0).abs() < 1e-6);
+        assert!((studio.working.params.frame_depth - 122.0).abs() < 1e-6);
 
         // Simulate picking legacy library template (dk=42, kh=3) then enforcing specs
         studio.working.params.frame_width = 42.0;

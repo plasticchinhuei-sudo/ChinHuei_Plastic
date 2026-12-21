@@ -7,8 +7,119 @@ export interface WorkflowEnv {
   LICENSE_SIGNING_SECRET: string;
 }
 
+const CATALOG_STYLE_CODES = new Set([
+  'W1', 'T01', 'T02', 'T03', 'T04',
+  'C1', 'C2', 'LS1', 'E1', 'E2', 'E3',
+  'F1', 'F2', 'F3', 'F4', 'V1', 'V2',
+]);
+
+const LEGACY_STYLE_ALIAS: Record<string, string> = {
+  T03A: 'T03',
+  T03B: 'T04',
+  F1A: 'F1',
+  F1B: 'F2',
+  F1C: 'F3',
+  F1D: 'F4',
+};
+
+const CATALOG_COLOR_CODES = [
+  'T05', 'S12', 'S15', 'W06', 'W18', 'W20', 'W23', 'W24', 'W36', 'W39', 'W40', 'W43',
+  'W45', 'W71', 'DW06', 'DY01', 'DY02', 'DY06', 'DC02', 'DC03', 'DB01', 'DB02',
+  'DB03', 'DB05', 'CHERRY', 'GREY', 'BLACK',
+] as const;
+
+const HINOKI_COLOR_ALIAS: Record<string, string> = {
+  CH05: 'W06', CH06: 'W18', CH07: 'W20', CH08: 'W23', CH09: 'W24', CH10: 'W36',
+  CH11: 'W39', CH12: 'W40', CH13: 'W43', CH14: 'W45', CH15: 'W71',
+};
+
+export function frameFromWall(wallThick: number): { frameNum: number; frameType: string } | null {
+  if (!Number.isFinite(wallThick) || wallThick <= 0) return null;
+  if (wallThick <= 115) return { frameNum: 100, frameType: 'Khung 100' };
+  if (wallThick <= 145) return { frameNum: 122, frameType: 'Khung 122' };
+  if (wallThick <= 185) return { frameNum: 160, frameType: 'Khung 160' };
+  if (wallThick <= 260) return { frameNum: 202, frameType: 'Khung 202' };
+  return { frameNum: Math.max(1, Math.round(wallThick)), frameType: 'Đặt riêng' };
+}
+
+export function normalizeColorCode(raw: string): string {
+  const t = String(raw || '').trim();
+  if (!t) return '';
+  const up = t.toUpperCase();
+  if ((CATALOG_COLOR_CODES as readonly string[]).includes(up)) return up;
+  const tokens = up.split(/[^A-Z0-9]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if ((CATALOG_COLOR_CODES as readonly string[]).includes(tok)) return tok;
+  }
+  for (const tok of tokens) {
+    if (HINOKI_COLOR_ALIAS[tok]) return HINOKI_COLOR_ALIAS[tok];
+  }
+  return up;
+}
+
+export interface ParsedDoorProductCode {
+  styleCode: string;
+  frameNum: number;
+  frameType: string;
+  openingW: number;
+  openingH: number;
+  colorCode: string;
+}
+
+export function parseDoorProductCode(raw: string): ParsedDoorProductCode | null {
+  const parts = String(raw || '').trim().split('-').map((p) => p.trim());
+  if (parts.length < 3 || parts.length > 4) return null;
+  let style = parts[0].toUpperCase();
+  style = LEGACY_STYLE_ALIAS[style] || style;
+  if (!CATALOG_STYLE_CODES.has(style)) return null;
+  if (!/^\d{2,4}$/.test(parts[1])) return null;
+  const frameNum = Number(parts[1]);
+  if (!Number.isFinite(frameNum) || frameNum <= 0) return null;
+  const dims = parts[2];
+  if (!/^\d{6,8}$/.test(dims)) return null;
+  const splitAt = dims.length === 8 ? 4 : 3;
+  const w = Number(dims.slice(0, splitAt));
+  const h = Number(dims.slice(splitAt));
+  if (w < 300 || w > 3000 || h < 500 || h > 4000) return null;
+  const frameType =
+    frameNum === 100 || frameNum === 122 || frameNum === 160 || frameNum === 202 || frameNum === 120
+      ? `Khung ${frameNum}`
+      : `Khung ${frameNum}`;
+  const colorCode = parts.length === 4 ? normalizeColorCode(parts[3]) : '';
+  return { styleCode: style, frameNum, frameType, openingW: w, openingH: h, colorCode };
+}
+
+export function composeDoorProductCode(
+  doorCode: string,
+  wallThick: number,
+  openingW: number,
+  openingH: number,
+  colorCode: string,
+): string | null {
+  const up = String(doorCode || '').trim().toUpperCase();
+  const style = LEGACY_STYLE_ALIAS[up] || up;
+  if (!CATALOG_STYLE_CODES.has(style)) return null;
+  const fr = frameFromWall(wallThick);
+  if (!fr || !Number.isFinite(openingW) || !Number.isFinite(openingH) || openingW <= 0 || openingH <= 0) {
+    return null;
+  }
+  const base = `${style}-${fr.frameNum}-${Math.round(openingW)}${Math.round(openingH)}`;
+  const col = normalizeColorCode(colorCode);
+  return col ? `${base}-${col}` : base;
+}
+
 export function inferDoorType(doorCode: string): 'cnc' | 'flat' {
-  const s = (doorCode || '')
+  const trimmed = String(doorCode || '').trim();
+  const parsed = parseDoorProductCode(trimmed);
+  if (parsed) {
+    return parsed.styleCode === 'W1' ? 'flat' : 'cnc';
+  }
+  const rawHead = trimmed.split('-')[0].trim().toUpperCase();
+  const head = LEGACY_STYLE_ALIAS[rawHead] || rawHead;
+  if (CATALOG_STYLE_CODES.has(head)) {
+    return head === 'W1' ? 'flat' : 'cnc';
+  }
+  const s = trimmed
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -23,7 +134,10 @@ export function inferDoorType(doorCode: string): 'cnc' | 'flat' {
     s.includes('kinh') ||
     s.includes('la sach') ||
     s.includes('khac') ||
-    s.includes('ranh')
+    s.includes('ranh') ||
+    s.includes('nep') ||
+    s.includes('soc') ||
+    s.includes('chi noi')
   ) {
     return 'cnc';
   }
@@ -244,7 +358,7 @@ function buildWingQrUrl(
 ): string {
   const base = origin.trim().replace(/\/+$/, '');
   const wing = canonicalWingCode(itemStt, unitIndex, unitTotal);
-  const door = (doorCode || '').trim().slice(0, 24);
+  const door = (doorCode || '').trim().slice(0, 64);
   return `${base}/m?ord=${encodeURIComponent(orderCode)}&wing=${encodeURIComponent(wing)}&door=${encodeURIComponent(door)}`;
 }
 
@@ -256,6 +370,7 @@ function parseScanQueryParts(rawQuery: string): {
   unitIndex: number;
   unitTotal: number;
   doorCode: string;
+  parsedProduct: ParsedDoorProductCode | null;
 } {
   let s = String(rawQuery || '').trim();
   let doorFromQuery = '';
@@ -296,6 +411,7 @@ function parseScanQueryParts(rawQuery: string): {
       unitIndex: wm ? Number(wm[2]) : 0,
       unitTotal: wm && wm[3] ? Number(wm[3]) : 0,
       doorCode: doorPart,
+      parsedProduct: parseDoorProductCode(doorPart || s),
     };
   }
 
@@ -309,6 +425,21 @@ function parseScanQueryParts(rawQuery: string): {
       unitIndex: Number(um[3]),
       unitTotal: um[4] ? Number(um[4]) : 0,
       doorCode: doorFromQuery,
+      parsedProduct: parseDoorProductCode(doorFromQuery),
+    };
+  }
+
+  const pureProduct = parseDoorProductCode(s);
+  if (pureProduct) {
+    return {
+      raw: s,
+      normalizedToken: s,
+      orderCode: '',
+      itemStt: 0,
+      unitIndex: 0,
+      unitTotal: 0,
+      doorCode: s,
+      parsedProduct: pureProduct,
     };
   }
 
@@ -320,6 +451,7 @@ function parseScanQueryParts(rawQuery: string): {
     unitIndex: 0,
     unitTotal: 0,
     doorCode: doorFromQuery,
+    parsedProduct: parseDoorProductCode(doorFromQuery),
   };
 }
 
@@ -1452,6 +1584,20 @@ async function resolveOrProvisionScannedUnit(
     .first<UnitRow>();
   if (direct) return direct;
 
+  if (!parsed.orderCode && parsed.parsedProduct) {
+    const byDoorCode = await db
+      .prepare(
+        `SELECT * FROM order_units
+         WHERE upper(door_code) = upper(?)
+         ORDER BY CASE WHEN unit_status != 'completed' THEN 0 ELSE 1 END, id DESC
+         LIMIT 1`,
+      )
+      .bind(parsed.raw)
+      .first<UnitRow>();
+    if (byDoorCode) return byDoorCode;
+    return null;
+  }
+
   if (!parsed.orderCode) return null;
   let ord = await db
     .prepare(`SELECT * FROM orders WHERE upper(order_code) = upper(?) LIMIT 1`)
@@ -1499,15 +1645,23 @@ async function resolveOrProvisionScannedUnit(
       .first<{ id: number }>();
     if (!existingItem) {
       const totalQty = Math.max(parsed.unitTotal, parsed.unitIndex, 1);
-      const inferredDoor = parsed.doorCode || 'CH-PHANG-02';
+      const inferredDoor = parsed.doorCode || 'W1';
       const inferredType = inferDoorType(inferredDoor);
+      const prodSpec = parsed.parsedProduct || parseDoorProductCode(inferredDoor);
+      const openW = prodSpec ? prodSpec.openingW : 0;
+      const openH = prodSpec ? prodSpec.openingH : 0;
+      const wallT = prodSpec ? prodSpec.frameNum : 0;
+      const leafW = openW > 0 ? Math.max(0, Math.round((openW - 76) * 10) / 10) : 0;
+      const leafH = openH > 0 ? Math.max(0, Math.round((openH - 44) * 10) / 10) : 0;
+      const colorCode = prodSpec ? prodSpec.colorCode : '';
+      const frameType = prodSpec ? prodSpec.frameType : '';
       await db
         .prepare(
           `INSERT INTO order_items (
             order_id, stt, door_code, door_type, qty, unit, opening_w, opening_h, wall_thick, leaf_w, leaf_h, color_code, open_dir, lock_type, frame_type
-          ) VALUES (?, ?, ?, ?, ?, 'Bộ', 906, 2194, 150, 830, 2150, 'W20', 'Trái', 'Tay gạt', 'Khung 120')`,
+          ) VALUES (?, ?, ?, ?, ?, 'Bộ', ?, ?, ?, ?, ?, ?, '', '', ?)`,
         )
-        .bind(ord.id, parsed.itemStt, inferredDoor, inferredType, totalQty)
+        .bind(ord.id, parsed.itemStt, inferredDoor, inferredType, totalQty, openW, openH, wallT, leafW, leafH, colorCode, frameType)
         .run();
     }
   }
@@ -2025,7 +2179,12 @@ export async function handleWorkflowApi(
     }
     const q = (url.searchParams.get('q') || url.searchParams.get('ord') || '').trim();
     const wing = (url.searchParams.get('wing') || '').trim();
-    const rawQuery = url.searchParams.get('q') ? q : (wing && q ? `${q}|${wing}` : q);
+    const door = (url.searchParams.get('door') || '').trim();
+    const rawQuery = url.searchParams.get('q')
+      ? q
+      : wing && q
+        ? `${q}|${wing}${door ? `|${door}` : ''}`
+        : q;
     return await buildScanLookupResponse(rawQuery);
   }
 

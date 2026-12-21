@@ -5,13 +5,24 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText,
     Stroke, TextStyle,
 };
+use flate2::read::DeflateDecoder;
 use mslnk::ShellLink;
+use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FONT_BOLD_FAMILY: &str = "mn_bold";
 const FONT_BRAND_FAMILY: &str = "chinhuei_brand";
@@ -56,14 +67,164 @@ fn brand_text(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(brand_font(size))
 }
 
-const EMBEDDED_APP_EXE: &[u8] = include_bytes!("../../../dist/ChinHuei_Door_Studio.exe");
+include!(concat!(env!("OUT_DIR"), "/payload_meta.rs"));
 const ICON_PNG: &[u8] = include_bytes!("../../app/assets/chinhuei_logo.png");
 
 const APP_DISPLAY_NAME: &str = "CHIN HUEI Door Studio";
-const APP_VERSION: &str = "0.1.0";
+const APP_VERSION: &str = env!("CHINHUEI_APP_VERSION");
 const APP_PUBLISHER: &str = "Chin Huei Plastic";
 const UNINSTALL_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ChinHuei_Door_Studio";
+const UNINSTALL_CMD_NAME: &str = "Uninstall_ChinHuei_Door_Studio.cmd";
+
+fn xor_stream(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut counter: u32 = 0;
+    let mut offset = 0usize;
+    let mut block_in = [0u8; 36];
+    block_in[..32].copy_from_slice(key);
+    while offset < data.len() {
+        block_in[32..36].copy_from_slice(&counter.to_le_bytes());
+        let ks = sha256_bytes(&block_in);
+        let take = (data.len() - offset).min(32);
+        for i in 0..take {
+            out.push(data[offset + i] ^ ks[i]);
+        }
+        offset += take;
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        let vals = [a, b, c, d, e, f, g, hh];
+        for (idx, v) in vals.into_iter().enumerate() {
+            h[idx] = h[idx].wrapping_add(v);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.into_iter().enumerate() {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let bytes = sha256_bytes(data);
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn decode_verified_payload() -> Result<Vec<u8>, String> {
+    let compressed = xor_stream(EMBEDDED_APP_ENC, &PAYLOAD_KEY);
+    let mut decoder = DeflateDecoder::new(compressed.as_slice());
+    let mut plain = Vec::with_capacity(APP_RAW_SIZE);
+    decoder
+        .read_to_end(&mut plain)
+        .map_err(|e| format!("Lỗi giải nén gói cài đặt: {e}"))?;
+    let actual_sha = sha256_hex(&plain);
+    if actual_sha != APP_SHA256_HEX {
+        return Err("Gói cài đặt bị hỏng (SHA-256 không khớp).".into());
+    }
+    Ok(plain)
+}
+
+fn stop_running_app() {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/F", "/IM", "ChinHuei_Door_Studio.exe"]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.output();
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn write_uninstall_cmd(install_dir: &Path) -> Result<PathBuf, String> {
+    let cmd_path = install_dir.join(UNINSTALL_CMD_NAME);
+    let dir_s = install_dir.to_string_lossy();
+    let script = format!(
+        "@echo off\r\n\
+         chcp 65001 >nul\r\n\
+         taskkill /F /IM ChinHuei_Door_Studio.exe >nul 2>&1\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         del /F /Q \"%USERPROFILE%\\Desktop\\CHIN HUEI Door Studio.lnk\" >nul 2>&1\r\n\
+         rmdir /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\ChinHuei_Door_Studio\" >nul 2>&1\r\n\
+         reg delete \"HKCU\\{UNINSTALL_REG_SUBKEY}\" /f >nul 2>&1\r\n\
+         del /F /Q \"{dir_s}\\ChinHuei_Door_Studio.exe\" >nul 2>&1\r\n\
+         del /F /Q \"{dir_s}\\ChinHuei_Door_Studio_Uninstall.exe\" >nul 2>&1\r\n\
+         set \"SELF=%~f0\"\r\n\
+         start \"\" /b cmd /c \"ping -n 2 127.0.0.1 >nul & del /F /Q \"\"%SELF%\"\" >nul 2>&1 & rmdir \"\"{dir_s}\"\" >nul 2>&1\"\r\n"
+    );
+    fs::write(&cmd_path, script.as_bytes())
+        .map_err(|e| format!("Lỗi tạo script gỡ cài đặt: {e}"))?;
+    Ok(cmd_path)
+}
 
 #[derive(Clone)]
 struct InstallOpts {
@@ -116,19 +277,46 @@ fn start_menu_shortcut_path() -> Option<PathBuf> {
 }
 
 fn install_app(opts: &InstallOpts) -> Result<String, String> {
+    stop_running_app();
+    let app_bytes = decode_verified_payload()?;
+
     fs::create_dir_all(&opts.install_dir)
         .map_err(|e| format!("Không tạo được thư mục cài đặt: {e}"))?;
 
     let app_exe = opts.install_dir.join("ChinHuei_Door_Studio.exe");
-    fs::write(&app_exe, EMBEDDED_APP_EXE)
-        .map_err(|e| format!("Lỗi ghi ChinHuei_Door_Studio.exe: {e}"))?;
+    let tmp_exe = opts.install_dir.join("ChinHuei_Door_Studio.exe.tmp");
+    fs::write(&tmp_exe, &app_bytes)
+        .map_err(|e| format!("Lỗi ghi file tạm ChinHuei_Door_Studio.exe.tmp: {e}"))?;
 
-    let uninst_exe = opts.install_dir.join("ChinHuei_Door_Studio_Uninstall.exe");
-    if let Ok(cur) = std::env::current_exe()
-        && cur != uninst_exe
-    {
-        let _ = fs::copy(&cur, &uninst_exe);
+    let mut replaced = false;
+    let mut last_err = String::new();
+    for _ in 0..3 {
+        if app_exe.exists() {
+            let _ = fs::remove_file(&app_exe);
+        }
+        match fs::rename(&tmp_exe, &app_exe) {
+            Ok(()) => {
+                replaced = true;
+                break;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                stop_running_app();
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
     }
+    if !replaced {
+        let _ = fs::remove_file(&tmp_exe);
+        return Err(format!("Lỗi ghi đè ChinHuei_Door_Studio.exe: {last_err}"));
+    }
+
+    // Remove legacy heavy uninstaller binary if present
+    let legacy_uninst = opts.install_dir.join("ChinHuei_Door_Studio_Uninstall.exe");
+    if legacy_uninst.exists() {
+        let _ = fs::remove_file(&legacy_uninst);
+    }
+    let uninst_cmd_path = write_uninstall_cmd(&opts.install_dir)?;
 
     if opts.create_desktop_shortcut
         && let Some(lnk_path) = desktop_shortcut_path()
@@ -165,8 +353,8 @@ fn install_app(opts: &InstallOpts) -> Result<String, String> {
             .map_err(|e| format!("Lỗi ghi Registry Uninstall: {e}"))?;
         let app_str = app_exe.to_string_lossy().to_string();
         let dir_str = opts.install_dir.to_string_lossy().to_string();
-        let uninst_cmd = format!("\"{}\" --uninstall", uninst_exe.to_string_lossy());
-        let est_kb = (EMBEDDED_APP_EXE.len() / 1024) as u32;
+        let uninst_cmd = format!("cmd.exe /C \"{}\"", uninst_cmd_path.to_string_lossy());
+        let est_kb = (APP_RAW_SIZE / 1024) as u32;
         let _ = key.set_value("DisplayName", &APP_DISPLAY_NAME);
         let _ = key.set_value("DisplayVersion", &APP_VERSION);
         let _ = key.set_value("Publisher", &APP_PUBLISHER);
@@ -178,7 +366,10 @@ fn install_app(opts: &InstallOpts) -> Result<String, String> {
         let _ = key.set_value("NoRepair", &1u32);
     }
 
-    Ok(format!("INSTALL_OK\npath={}", app_exe.to_string_lossy()))
+    Ok(format!(
+        "INSTALL_OK\npath={}\nsha256={APP_SHA256_HEX}",
+        app_exe.to_string_lossy()
+    ))
 }
 
 fn uninstall_app(
@@ -186,6 +377,8 @@ fn uninstall_app(
     remove_shortcuts: bool,
     remove_registry: bool,
 ) -> Result<String, String> {
+    stop_running_app();
+
     if remove_shortcuts {
         if let Some(desk) = desktop_shortcut_path() {
             let _ = fs::remove_file(desk);
@@ -206,7 +399,15 @@ fn uninstall_app(
             .map_err(|e| format!("Không xóa được ChinHuei_Door_Studio.exe: {e}"))?;
     }
 
+    let uninst_cmd = install_dir.join(UNINSTALL_CMD_NAME);
+    if uninst_cmd.exists() {
+        let _ = fs::remove_file(&uninst_cmd);
+    }
+
     let uninst_exe = install_dir.join("ChinHuei_Door_Studio_Uninstall.exe");
+    if uninst_exe.exists() {
+        let _ = fs::remove_file(&uninst_exe);
+    }
     let running_from_uninst = std::env::current_exe()
         .ok()
         .is_some_and(|p| p == uninst_exe);
@@ -424,8 +625,8 @@ impl eframe::App for InstallerApp {
                         ui.label(brand_text(APP_DISPLAY_NAME, 15.0).color(COLOR_INK));
                         ui.label(
                             RichText::new(format!(
-                                "Phiên bản {APP_VERSION} · {APP_PUBLISHER} · Kích thước gói: {:.1} MB",
-                                EMBEDDED_APP_EXE.len() as f64 / (1024.0 * 1024.0)
+                                "Phiên bản {APP_VERSION} · {APP_PUBLISHER} · Sau khi cài: {:.1} MB (mã hóa & nén)",
+                                APP_RAW_SIZE as f64 / (1024.0 * 1024.0)
                             ))
                             .size(12.0)
                             .color(COLOR_MUTED),

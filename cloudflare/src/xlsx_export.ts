@@ -399,7 +399,7 @@ function buildCompositeOrderXlsx(order) {
     var leafW = openW > 0 ? Math.max(0, Math.round((openW - deductW) * 10) / 10) : null;
     var leafH = openH > 0 ? Math.max(0, Math.round((openH - deductH) * 10) / 10) : null;
     var boardStr = (openW <= 0 || leafW === null || leafW <= 0) ? '' : (leafW <= 720 ? 'Khổ 725' : leafW <= 835 ? 'Khổ 840' : leafW <= 950 ? 'Khổ 960' : 'Ngoại cỡ');
-    var frameStr = wallT <= 0 ? '' : (wallT <= 130 ? 'Khung 100' : wallT <= 172 ? 'Khung 120' : wallT <= 260 ? 'Khung 202' : 'Đặt riêng');
+    var frameStr = wallT <= 0 ? '' : (wallT <= 115 ? 'Khung 100' : wallT <= 145 ? 'Khung 122' : wallT <= 185 ? 'Khung 160' : wallT <= 260 ? 'Khung 202' : 'Đặt riêng');
     var oOv = __xlsxOptNum(it.frame_long_override);
     var pOv = __xlsxOptNum(it.frame_short_override);
     var oAuto = openH > 0 ? Math.round((openH - d8 + 30) * 10) / 10 : null;
@@ -420,7 +420,7 @@ function buildCompositeOrderXlsx(order) {
     cStr(r, 12, it.lock_type || '', 24);
 
     cFormulaStr(r, 13, 'IF(OR(G' + r + '="",G' + r + '<=0),"",IF(G' + r + '<=720,"Khổ 725",IF(G' + r + '<=835,"Khổ 840",IF(G' + r + '<=950,"Khổ 960","Ngoại cỡ"))))', boardStr, 25);
-    cFormulaStr(r, 14, 'IF(OR(F' + r + '="",F' + r + '<=0),"",IF(F' + r + '<=130,"Khung 100",IF(F' + r + '<=172,"Khung 120",IF(F' + r + '<=260,"Khung 202","Đặt riêng"))))', frameStr, 25);
+    cFormulaStr(r, 14, 'IF(OR(F' + r + '="",F' + r + '<=0),"",IF(F' + r + '<=115,"Khung 100",IF(F' + r + '<=145,"Khung 122",IF(F' + r + '<=185,"Khung 160",IF(F' + r + '<=260,"Khung 202","Đặt riêng")))))', frameStr, 25);
 
     if (oOv !== null) {
       cNum(r, 15, oOv, 27);

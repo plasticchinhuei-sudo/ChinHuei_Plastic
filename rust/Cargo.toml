@@ -24,3 +24,10 @@ all = { level = "warn", priority = -1 }
 [workspace.lints.rust]
 unused_lifetimes = "warn"
 trivial_numeric_casts = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -5,9 +5,11 @@ import { ORDER_HTML } from './order_ui';
 import { REGISTER_HTML } from './register_ui';
 import { TRACK_DASHBOARD_HTML } from './track_dashboard_ui';
 import {
+  composeDoorProductCode,
   computeUserAccess,
   emitSyncEvent,
   ensureWorkflowTables,
+  frameFromWall,
   getLatestSyncSeq,
   getUserStagePermissions,
   handleWorkflowApi,
@@ -900,16 +902,7 @@ function computeCompositeItem(raw: OrderItemInput, tech: OrderTechParams) {
           : leafW <= 950
             ? 'Khổ 960'
             : 'Ngoại cỡ';
-  const frameType =
-    wallThick <= 0
-      ? ''
-      : wallThick <= 130
-        ? 'Khung 100'
-        : wallThick <= 172
-          ? 'Khung 120'
-          : wallThick <= 260
-            ? 'Khung 202'
-            : 'Đặt riêng';
+  const frameType = frameFromWall(wallThick)?.frameType ?? '';
   const frameLongOverride = optOverride(raw.frame_long_override);
   const frameShortOverride = optOverride(raw.frame_short_override);
   const frameLong =
@@ -1081,12 +1074,20 @@ function normalizeOrderItems(
       return { items: [], totalAmount: 0, error: `Dòng ${i + 1}: Thành tiền không hợp lệ` };
     }
     const comp = computeCompositeItem(r, tech);
+    const composedDoor = composeDoorProductCode(
+      doorCode,
+      comp.wall_thick,
+      comp.opening_w,
+      comp.opening_h,
+      comp.color_code,
+    );
+    const finalDoorCode = composedDoor || doorCode;
     const rawType = String(r?.door_type || '').trim().toLowerCase();
     const doorType: 'cnc' | 'flat' =
-      rawType === 'flat' ? 'flat' : rawType === 'cnc' ? 'cnc' : inferDoorType(doorCode);
+      rawType === 'flat' ? 'flat' : rawType === 'cnc' ? 'cnc' : inferDoorType(finalDoorCode);
     items.push({
       stt: i + 1,
-      door_code: doorCode,
+      door_code: finalDoorCode,
       door_type: doorType,
       qty,
       unit,

@@ -34,10 +34,7 @@ pub enum CncSubTab {
 pub enum LabelDesignerSelection {
     General,
     Field(String),
-    Sheet,
-    Part,
     QrCode,
-    EdgeBanding,
 }
 
 #[derive(Debug, Clone)]
@@ -49,8 +46,6 @@ pub enum LabelLineDrawState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelDragTarget {
     Field(String),
-    Sheet,
-    Part,
     Qr,
 }
 
@@ -75,12 +70,12 @@ pub struct SettingsTabState {
     pub label_settings: LabelSettingsStore,
     pub drill_modal: DrillingBlockModalState,
     pub label_sel: LabelDesignerSelection,
-    pub label_target_sub: bool,
     pub label_zoom: f32,
     pub label_draw_mode: bool,
     pub label_draw_state: LabelLineDrawState,
     pub selected_line_idx: Option<usize>,
     pub dragging_item: Option<LabelDragTarget>,
+    pub settings_dirty: bool,
     seq: usize,
 }
 
@@ -91,12 +86,12 @@ impl SettingsTabState {
             label_settings,
             drill_modal: DrillingBlockModalState::default(),
             label_sel: LabelDesignerSelection::General,
-            label_target_sub: false,
             label_zoom: 1.0,
             label_draw_mode: false,
             label_draw_state: LabelLineDrawState::Idle,
             selected_line_idx: None,
             dragging_item: None,
+            settings_dirty: false,
             seq: 1,
         }
     }
@@ -174,6 +169,23 @@ fn num_box(
     changed
 }
 
+pub fn build_settings_file(
+    ng: &NestingGcodeState,
+    cfg_ui: &SettingsTabState,
+) -> MnDoorSettingsFile {
+    let label_settings = ng
+        .active_profile()
+        .label_settings
+        .clone()
+        .unwrap_or_else(|| cfg_ui.label_settings.clone());
+    MnDoorSettingsFile {
+        schema_version: 1,
+        active_profile_id: ng.active_profile().id.clone(),
+        cnc_profiles: ng.profiles.clone(),
+        label_settings,
+    }
+}
+
 fn save_all_settings(
     studio: &mut StudioState,
     ng: &mut NestingGcodeState,
@@ -181,19 +193,12 @@ fn save_all_settings(
 ) {
     ng.nesting_cfg = NestingRunConfig::from_profile(ng.active_profile());
     ng.plan_dirty = true;
-    cfg_ui.label_settings = ng
-        .active_profile()
-        .label_settings
-        .clone()
-        .unwrap_or_else(|| cfg_ui.label_settings.clone());
-    let file = MnDoorSettingsFile {
-        schema_version: 1,
-        active_profile_id: ng.active_profile().id.clone(),
-        cnc_profiles: ng.profiles.clone(),
-        label_settings: cfg_ui.label_settings.clone(),
-    };
+    let file = build_settings_file(ng, cfg_ui);
+    cfg_ui.label_settings = file.label_settings.clone();
     match save_mn_door_settings_atomic(&file) {
         Ok(path) => {
+            ng.settings_dirty = false;
+            cfg_ui.settings_dirty = false;
             let msg = format!("Đã lưu cài đặt thành công ({}).", path.display());
             studio.notify(msg, false);
         }
@@ -623,7 +628,6 @@ fn draw_file_name_parts_editor(
             "[SHEET]" | "[Stt]" => "[Stt]".into(),
             "[MATERIAL]" | "[Map]" => "[Map]".into(),
             "[THICKNESS]" | "[dt]" => "[dt]".into(),
-            "[MACHINE]" | "[May]" => "[May]".into(),
             _ => String::new(),
         }
     };
@@ -639,7 +643,6 @@ fn draw_file_name_parts_editor(
         "[Stt]" => "[Stt] (Số thứ tự)",
         "[Map]" => "[Map] (Vật liệu)",
         "[dt]" => "[dt] (Độ dày tấm)",
-        "[May]" => "[M.01] (Mã máy)",
         _ => "(Để trống)",
     };
 
@@ -652,7 +655,7 @@ fn draw_file_name_parts_editor(
                 .width(120.0)
                 .selected_text(tok_label(part_ref))
                 .show_ui(ui, |ui| {
-                    for opt in ["[Stt]", "[Map]", "[dt]", "[May]", ""] {
+                    for opt in ["[Stt]", "[Map]", "[dt]", ""] {
                         changed |= ui
                             .selectable_value(part_ref, opt.to_string(), tok_label(opt))
                             .changed();
@@ -923,6 +926,7 @@ fn draw_cnc_modals(
                         draft.enabled = draft.configured_count() > 0;
                         ng.active_profile_mut().drilling_block = draft.clone();
                         ng.plan_dirty = true;
+                        cfg_ui.settings_dirty = true;
                         cfg_ui.drill_modal.open = false;
                         studio.notify("Đã lưu cấu hình cụm khoan 9 mũi.", false);
                     }
@@ -932,6 +936,8 @@ fn draw_cnc_modals(
                     if ui.add(mn_danger_button("Xóa Cụm Khoan", 12.0)).clicked() {
                         ng.active_profile_mut().drilling_block =
                             DrillingBlockConfig::default_9_spindle();
+                        ng.plan_dirty = true;
+                        cfg_ui.settings_dirty = true;
                         cfg_ui.drill_modal.open = false;
                         studio.notify("Đã tắt cụm khoan.", false);
                     }
@@ -1094,6 +1100,7 @@ fn draw_cnc_page(
                     && i != ng.active_profile_idx
                 {
                     ng.select_profile_index(i);
+                    cfg_ui.settings_dirty = true;
                     reset_label_transient(cfg_ui);
                 }
                 if duplicate_profile {
@@ -1103,6 +1110,7 @@ fn draw_cnc_page(
                     ng.profiles.push(dup);
                     let idx = ng.profiles.len() - 1;
                     ng.select_profile_index(idx);
+                    cfg_ui.settings_dirty = true;
                     reset_label_transient(cfg_ui);
                     studio.notify("Đã nhân bản máy CNC.", false);
                 }
@@ -1111,6 +1119,7 @@ fn draw_cnc_page(
                     ng.profiles.remove(idx);
                     let next_idx = idx.min(ng.profiles.len() - 1);
                     ng.select_profile_index(next_idx);
+                    cfg_ui.settings_dirty = true;
                     reset_label_transient(cfg_ui);
                     studio.notify("Đã xóa máy CNC.", false);
                 }
@@ -1121,6 +1130,7 @@ fn draw_cnc_page(
                     ng.profiles.push(new_prof);
                     let idx = ng.profiles.len() - 1;
                     ng.select_profile_index(idx);
+                    cfg_ui.settings_dirty = true;
                     reset_label_transient(cfg_ui);
                     studio.notify("Đã thêm máy CNC mới.", false);
                 }
@@ -1226,6 +1236,7 @@ fn draw_cnc_page(
                                         ng.nesting_cfg =
                                             NestingRunConfig::from_profile(ng.active_profile());
                                         ng.plan_dirty = true;
+                                        cfg_ui.settings_dirty = true;
                                         studio.notify(msg, false);
                                     }
                                     Err(e) => {
@@ -1273,7 +1284,7 @@ fn draw_cnc_page(
                                                 ui.label(bold_text("Tên", 12.0).color(COLOR_INK));
                                                 ui.add_space(10.0);
                                                 let name_w =
-                                                    (ui.available_width() - 92.0).max(150.0);
+                                                    (ui.available_width() - 12.0).max(150.0);
                                                 changed |= ui
                                                     .add(
                                                         egui::TextEdit::singleline(&mut prof.name)
@@ -1281,31 +1292,6 @@ fn draw_cnc_page(
                                                             .hint_text("Nhập tên máy CNC"),
                                                     )
                                                     .changed();
-                                                egui::ComboBox::from_id_salt((
-                                                    "cnc_machine_code_cb",
-                                                    active_idx,
-                                                ))
-                                                .width(74.0)
-                                                .selected_text(
-                                                    if prof.machine_code.trim().is_empty() {
-                                                        "M.01"
-                                                    } else {
-                                                        prof.machine_code.as_str()
-                                                    },
-                                                )
-                                                .show_ui(ui, |ui| {
-                                                    for mc in [
-                                                        "M.01", "M.02", "M.03", "M.04", "M.05",
-                                                    ] {
-                                                        changed |= ui
-                                                            .selectable_value(
-                                                                &mut prof.machine_code,
-                                                                mc.to_string(),
-                                                                mc,
-                                                            )
-                                                            .changed();
-                                                    }
-                                                });
                                             });
                                         }
 
@@ -1334,6 +1320,7 @@ fn draw_cnc_page(
                                             ng.nesting_cfg =
                                                 NestingRunConfig::from_profile(ng.active_profile());
                                             ng.plan_dirty = true;
+                                            cfg_ui.settings_dirty = true;
                                         }
                                     });
                             }
@@ -1343,35 +1330,24 @@ fn draw_cnc_page(
         });
 }
 
-const LABEL_MENU_ITEMS: [(&str, &str); 19] = [
+const LABEL_MENU_ITEMS: [(&str, &str); 11] = [
     ("general", "Thông Tin Chung"),
-    ("part_name", "Tên Chi Tiết"),
-    ("group_name", "Tên Nhóm"),
-    ("room_name", "Tên Phòng"),
-    ("company_name", "Vật Liệu"),
-    ("company", "Tên Công Ty"),
-    ("sheet_id", "ID Tấm"),
-    ("part_id", "ID Chi Tiết"),
-    ("part_dimensions", "Kích Thước"),
-    ("horizontal_holes", "Kích Thước Lỗ Ngang"),
-    ("sheet", "Sơ Đồ Nesting"),
-    ("part", "Sơ Đồ Chi Tiết"),
+    ("order_header", "Tiêu đề & Mã đơn"),
+    ("seq_badge", "STT Cánh"),
+    ("customer_name", "Khách Hàng"),
+    ("door_code", "Mã Cửa"),
     ("qr_code", "Mã QR"),
-    ("edge_banding", "Nẹp"),
-    ("package_bundle", "Số Kiện"),
-    ("product_number", "Số Sản Phẩm"),
-    ("part_count", "Số Lượng chi tiết / sản phẩm"),
-    ("sheet_thickness", "Độ Dày Tấm"),
-    ("project_name", "Tên Công Trình"),
+    ("unit_code", "Mã Định Danh"),
+    ("wing_dims", "KT Cánh"),
+    ("color_code", "Mã Màu"),
+    ("open_dir", "Hướng Mở"),
+    ("lock_type", "Loại Khóa"),
 ];
 
 fn label_selection_key(sel: &LabelDesignerSelection) -> &'static str {
     match sel {
         LabelDesignerSelection::General => "general",
-        LabelDesignerSelection::Sheet => "sheet",
-        LabelDesignerSelection::Part => "part",
         LabelDesignerSelection::QrCode => "qr_code",
-        LabelDesignerSelection::EdgeBanding => "edge_banding",
         LabelDesignerSelection::Field(k) => {
             for &(id, _) in &LABEL_MENU_ITEMS {
                 if id == k.as_str() {
@@ -1518,39 +1494,8 @@ fn draw_field_property_editor(
     ui.checkbox(&mut f.bold, "In Đậm");
     ui.checkbox(&mut f.center_in_region, "Giữa vùng");
 
-    if matches!(
-        f.key.as_str(),
-        "sheet_id" | "part_id" | "package_bundle" | "product_number" | "part_count"
-    ) {
-        ui.checkbox(&mut f.only_number, "Chỉ hiện số (1-999)");
-        ui.checkbox(&mut f.black_box, "Bôi đen");
-    }
-    if f.key == "part_dimensions" {
-        ui.checkbox(&mut f.show_thickness, "Độ Dày Tấm");
-        ui.checkbox(&mut f.two_lines, "Chia 2 dòng (Trên Rộng / Dưới Dài)");
-    }
-    if f.key == "horizontal_holes" {
-        ui.add_space(4.0);
-        ui.label(bold_text("Kiểu Đo Lỗ Ngang", 10.5).color(COLOR_MUTED));
-        let lbl = if f.dim_type == "from_front" {
-            "Dim từ cạnh trước"
-        } else {
-            "Dim từ 2 cạnh vào trong"
-        };
-        egui::ComboBox::from_id_salt(("lp_dim_type_cb", prof_idx, tpl_idx))
-            .width(full_w)
-            .selected_text(lbl)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut f.dim_type,
-                    "both_edges".into(),
-                    "Dim từ 2 cạnh vào trong",
-                );
-                ui.selectable_value(&mut f.dim_type, "from_front".into(), "Dim từ cạnh trước");
-            });
-        ui.add_space(4.0);
-        ui.label(bold_text("Khoảng Cách Offset (mm)", 10.5).color(COLOR_MUTED));
-        num_box(ui, ("lf_hoff", prof_idx, tpl_idx), full_w, &mut f.hole_offset, 2.0, 20.0);
+    if f.key == "seq_badge" {
+        ui.checkbox(&mut f.black_box, "Nền đậm (Badge)");
     }
 
     ui.add_space(4.0);
@@ -1640,34 +1585,21 @@ fn resolve_label_designer_text(f: &LabelFieldItem) -> String {
         raw.to_string()
     } else {
         match f.key.as_str() {
-            "part_name" => "Tên Chi Tiết",
-            "group_name" => "Tên Nhóm",
-            "room_name" => "Tên Phòng",
-            "company_name" => "Vật Liệu",
-            "company" => "Tên Công Ty",
-            "project_name" => "Tên Công Trình",
-            "sheet_id" => "9",
-            "part_id" => "999",
-            "part_dimensions" => "1000 x 1000",
-            "sheet_thickness" => "17",
-            "package_bundle" => "Số Kiện",
-            "product_number" => "Số Sản Phẩm",
-            "part_count" => "Số Lượng",
+            "order_header" => "CHIN HUEI · #CH-20261210-088",
+            "seq_badge" => "D01-01/03",
+            "customer_name" => "KH: Anh Minh (Biệt thự Q7)",
+            "door_code" => "CH-PHANG-02",
+            "unit_code" => "CH-20261210-088-D01-01",
+            "wing_dims" => "830×2150mm",
+            "color_code" => "W20 · Vân Gỗ",
+            "open_dir" => "Mở Trái",
+            "lock_type" => "Tay gạt điện tử",
             _ => "",
         }
         .to_string()
     };
 
-    if f.key == "part_dimensions" && f.two_lines {
-        let parts: Vec<&str> = txt
-            .split(['x', 'X', '*', '×'])
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if parts.len() >= 2 {
-            txt = format!("{}\n{}", parts[0], parts[1]);
-        }
-    } else if f.wrap_chars > 0 && !txt.contains('\n') {
+    if f.wrap_chars > 0 && !txt.contains('\n') {
         let chars: Vec<char> = txt.chars().collect();
         if chars.len() > f.wrap_chars {
             txt = chars
@@ -1771,39 +1703,26 @@ fn draw_label_designer_inline(
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui.add(mn_secondary_button("+", 11.0)).clicked() {
-                                            let mut tpl = LabelTemplateConfig::preset_80x80();
-                                            let n = label_store.templates.len() + 1;
-                                            tpl.id = cfg_ui.next_id("lbl_tpl");
-                                            tpl.name = format!("Mẫu {n}");
-                                            tpl.is_default = false;
-                                            label_store.active_template_id = tpl.id.clone();
-                                            label_store.templates.push(tpl);
-                                            studio.notify("Đã thêm mẫu tem mới.", false);
-                                        }
-                                        if ui.add(mn_secondary_button("Nhân bản", 10.5)).clicked() {
-                                            let mut dup = label_store.active_template().clone();
-                                            dup.id = cfg_ui.next_id("lbl_copy");
-                                            dup.name = format!("{} (Bản sao)", dup.name);
-                                            dup.is_default = false;
-                                            label_store.active_template_id = dup.id.clone();
-                                            label_store.templates.push(dup);
-                                            studio.notify("Đã nhân bản mẫu tem.", false);
-                                        }
-                                        if ui.add(mn_secondary_button("Nhập", 10.5)).clicked()
-                                            && let Some(path) = rfd::FileDialog::new()
-                                                .add_filter("JSON Mẫu Tem", &["json"])
-                                                .pick_file()
-                                            && let Ok(txt) = fs::read_to_string(&path)
-                                            && let Ok(mut tpl) =
-                                                serde_json::from_str::<LabelTemplateConfig>(&txt)
-                                        {
-                                            tpl.id = cfg_ui.next_id("lbl_imp");
-                                            tpl.is_default = false;
-                                            label_store.active_template_id = tpl.id.clone();
-                                            label_store.templates.push(tpl);
-                                            label_store.ensure_non_empty();
-                                            studio.notify("Đã nhập mẫu tem từ JSON.", false);
+                                        if ui.add(mn_secondary_button("Mặc định", 10.5)).clicked() {
+                                            let idx = label_store.active_index();
+                                            let keep_default =
+                                                label_store.templates[idx].is_default;
+                                            let is_100 =
+                                                label_store.templates[idx].width >= 95.0;
+                                            let mut fresh = if is_100 {
+                                                LabelTemplateConfig::preset_100x100()
+                                            } else {
+                                                LabelTemplateConfig::preset_80x80()
+                                            };
+                                            fresh.is_default = keep_default;
+                                            let name = fresh.name.clone();
+                                            label_store.active_template_id = fresh.id.clone();
+                                            label_store.templates[idx] = fresh;
+                                            cfg_ui.selected_line_idx = None;
+                                            studio.notify(
+                                                format!("Đã khôi phục mẫu {name} theo tem chuẩn Chin Huei."),
+                                                false,
+                                            );
                                         }
                                         if ui.add(mn_secondary_button("Xuất", 10.5)).clicked() {
                                             let active_tpl = label_store.active_template().clone();
@@ -1817,15 +1736,6 @@ fn draw_label_designer_inline(
                                                 let _ = fs::write(&path, json.as_bytes());
                                                 studio.notify("Đã xuất mẫu tem ra JSON.", false);
                                             }
-                                        }
-                                        if label_store.templates.len() > 1
-                                            && ui.add(mn_danger_button("Xóa", 10.5)).clicked()
-                                        {
-                                            let idx = label_store.active_index();
-                                            label_store.templates.remove(idx);
-                                            label_store.ensure_non_empty();
-                                            cfg_ui.selected_line_idx = None;
-                                            studio.notify("Đã xóa mẫu tem.", false);
                                         }
                                         if ui.add(mn_primary_button("Lưu", 10.5)).clicked() {
                                             save_requested = true;
@@ -1875,34 +1785,7 @@ fn draw_label_designer_inline(
                                             Stroke::new(1.0, COLOR_LINE),
                                         );
 
-                                        let has_sub =
-                                            label_store.templates[active_tpl_idx].create_sub_label;
-                                        if has_sub {
-                                            ui.horizontal(|ui| {
-                                                for (is_sub, lbl) in
-                                                    [(false, "Chính"), (true, "Phụ")]
-                                                {
-                                                    let act = cfg_ui.label_target_sub == is_sub;
-                                                    let btn = if act {
-                                                        mn_primary_button(lbl, 10.5)
-                                                    } else {
-                                                        mn_secondary_button(lbl, 10.5)
-                                                    };
-                                                    if ui
-                                                        .add_sized(
-                                                            [(menu_col_w - 8.0) * 0.5, 22.0],
-                                                            btn,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        cfg_ui.label_target_sub = is_sub;
-                                                    }
-                                                }
-                                            });
-                                        }
-
-                                        let toggle_h = if has_sub { 26.0 } else { 0.0 };
-                                        let list_h = (body_h - 74.0 - toggle_h).max(160.0);
+                                        let list_h = (body_h - 74.0).max(160.0);
                                         egui::ScrollArea::vertical()
                                             .id_salt(("lp_menu_scroll", active_prof_idx))
                                             .max_height(list_h)
@@ -1932,15 +1815,8 @@ fn draw_label_designer_inline(
                                                             "general" => {
                                                                 LabelDesignerSelection::General
                                                             }
-                                                            "sheet" => {
-                                                                LabelDesignerSelection::Sheet
-                                                            }
-                                                            "part" => LabelDesignerSelection::Part,
                                                             "qr_code" => {
                                                                 LabelDesignerSelection::QrCode
-                                                            }
-                                                            "edge_banding" => {
-                                                                LabelDesignerSelection::EdgeBanding
                                                             }
                                                             other => LabelDesignerSelection::Field(
                                                                 other.to_string(),
@@ -2085,54 +1961,28 @@ fn draw_label_designer_inline(
                                                                         }
                                                                     });
                                                                     ui.add_space(4.0);
-                                                                    ui.columns(2, |cols| {
-                                                                        let cw0 = (cols[0]
-                                                                            .available_width()
-                                                                            - 6.0)
-                                                                            .max(50.0);
-                                                                        cols[0].label(
-                                                                            bold_text(
-                                                                                "Rộng (mm)",
-                                                                                10.5,
-                                                                            )
-                                                                            .color(COLOR_MUTED),
-                                                                        );
-                                                                        num_box(
-                                                                            &mut cols[0],
-                                                                            (
-                                                                                "lp_w",
-                                                                                active_prof_idx,
-                                                                                active_tpl_idx,
+                                                                    ui.label(
+                                                                        bold_text(
+                                                                            "Khổ Tem (Cố Định)",
+                                                                            10.5,
+                                                                        )
+                                                                        .color(COLOR_MUTED),
+                                                                    );
+                                                                    ui.label(
+                                                                        bold_text(
+                                                                            format!(
+                                                                                "{} × {} mm",
+                                                                                fmt_clean(
+                                                                                    tpl.width
+                                                                                ),
+                                                                                fmt_clean(
+                                                                                    tpl.height
+                                                                                )
                                                                             ),
-                                                                            cw0,
-                                                                            &mut tpl.width,
-                                                                            10.0,
-                                                                            300.0,
-                                                                        );
-                                                                        let cw1 = (cols[1]
-                                                                            .available_width()
-                                                                            - 6.0)
-                                                                            .max(50.0);
-                                                                        cols[1].label(
-                                                                            bold_text(
-                                                                                "Cao (mm)",
-                                                                                10.5,
-                                                                            )
-                                                                            .color(COLOR_MUTED),
-                                                                        );
-                                                                        num_box(
-                                                                            &mut cols[1],
-                                                                            (
-                                                                                "lp_h",
-                                                                                active_prof_idx,
-                                                                                active_tpl_idx,
-                                                                            ),
-                                                                            cw1,
-                                                                            &mut tpl.height,
-                                                                            10.0,
-                                                                            300.0,
-                                                                        );
-                                                                    });
+                                                                            11.5,
+                                                                        )
+                                                                        .color(COLOR_PRIMARY_DARK),
+                                                                    );
                                                                     ui.add_space(4.0);
                                                                     ui.label(
                                                                         bold_text(
@@ -2158,60 +2008,6 @@ fn draw_label_designer_inline(
                                                                         &mut tpl.rotate_print_90,
                                                                         "Xoay ngang 90°",
                                                                     );
-                                                                    ui.checkbox(
-                                                                        &mut tpl.create_sub_label,
-                                                                        "Tạo tem phụ",
-                                                                    );
-                                                                    if tpl.create_sub_label {
-                                                                        ui.columns(2, |cols| {
-                                                                            let cw0 = (cols[0]
-                                                                                .available_width()
-                                                                                - 6.0)
-                                                                                .max(50.0);
-                                                                            cols[0].label(
-                                                                                bold_text(
-                                                                                    "Rộng Phụ",
-                                                                                    10.0,
-                                                                                )
-                                                                                .color(COLOR_MUTED),
-                                                                            );
-                                                                            num_box(
-                                                                                &mut cols[0],
-                                                                                (
-                                                                                    "lp_sw",
-                                                                                    active_prof_idx,
-                                                                                    active_tpl_idx,
-                                                                                ),
-                                                                                cw0,
-                                                                                &mut tpl.sub_width,
-                                                                                10.0,
-                                                                                300.0,
-                                                                            );
-                                                                            let cw1 = (cols[1]
-                                                                                .available_width()
-                                                                                - 6.0)
-                                                                                .max(50.0);
-                                                                            cols[1].label(
-                                                                                bold_text(
-                                                                                    "Cao Phụ",
-                                                                                    10.0,
-                                                                                )
-                                                                                .color(COLOR_MUTED),
-                                                                            );
-                                                                            num_box(
-                                                                                &mut cols[1],
-                                                                                (
-                                                                                    "lp_sh",
-                                                                                    active_prof_idx,
-                                                                                    active_tpl_idx,
-                                                                                ),
-                                                                                cw1,
-                                                                                &mut tpl.sub_height,
-                                                                                10.0,
-                                                                                300.0,
-                                                                            );
-                                                                        });
-                                                                    }
                                                                     let mut is_def = tpl.is_default;
                                                                     if ui
                                                                         .checkbox(
@@ -2240,29 +2036,9 @@ fn draw_label_designer_inline(
                                                                             active_tpl_idx,
                                                                             f,
                                                                         );
+                                                                    } else {
+                                                                        cfg_ui.label_sel = LabelDesignerSelection::General;
                                                                     }
-                                                                }
-                                                                LabelDesignerSelection::Sheet => {
-                                                                    draw_box_shape_editor(
-                                                                        ui,
-                                                                        "sh_box",
-                                                                        active_prof_idx,
-                                                                        active_tpl_idx,
-                                                                        &mut tpl.sheet_shape,
-                                                                    );
-                                                                    tpl.show_sheet_mini =
-                                                                        tpl.sheet_shape.visible;
-                                                                }
-                                                                LabelDesignerSelection::Part => {
-                                                                    draw_box_shape_editor(
-                                                                        ui,
-                                                                        "pt_box",
-                                                                        active_prof_idx,
-                                                                        active_tpl_idx,
-                                                                        &mut tpl.part_shape,
-                                                                    );
-                                                                    tpl.show_part_mini =
-                                                                        tpl.part_shape.visible;
                                                                 }
                                                                 LabelDesignerSelection::QrCode => {
                                                                     ui.label(
@@ -2281,26 +2057,13 @@ fn draw_label_designer_inline(
                                                                     ui.add_space(3.0);
                                                                     ui.horizontal_wrapped(|ui| {
                                                                         for (tag, lbl) in [
-                                                                            ("{part_id}", "+ ID CT"),
                                                                             (
-                                                                                "{sheet_id}",
-                                                                                "+ ID Tấm",
-                                                                            ),
-                                                                            (
-                                                                                "{part_name}",
-                                                                                "+ Tên CT",
-                                                                            ),
-                                                                            (
-                                                                                "{dimensions}",
-                                                                                "+ Kích Thước",
+                                                                                "{work_item_qr}",
+                                                                                "+ QR Đơn",
                                                                             ),
                                                                             (
                                                                                 "{order_code}",
                                                                                 "+ Mã Đơn",
-                                                                            ),
-                                                                            (
-                                                                                "{work_item_qr}",
-                                                                                "+ QR Đơn",
                                                                             ),
                                                                         ] {
                                                                             if ui
@@ -2334,49 +2097,6 @@ fn draw_label_designer_inline(
                                                                     );
                                                                     tpl.show_qr =
                                                                         tpl.qr_shape.visible;
-                                                                }
-                                                                LabelDesignerSelection::EdgeBanding => {
-                                                                    ui.label(
-                                                                        bold_text(
-                                                                            "Khoảng Cách (mm)",
-                                                                            10.5,
-                                                                        )
-                                                                        .color(COLOR_MUTED),
-                                                                    );
-                                                                    num_box(
-                                                                        ui,
-                                                                        (
-                                                                            "eb_d",
-                                                                            active_prof_idx,
-                                                                            active_tpl_idx,
-                                                                        ),
-                                                                        field_w,
-                                                                        &mut tpl.edge_distance,
-                                                                        0.0,
-                                                                        20.0,
-                                                                    );
-                                                                    ui.add_space(4.0);
-                                                                    ui.label(
-                                                                        bold_text("Cỡ Chữ", 10.5)
-                                                                            .color(COLOR_MUTED),
-                                                                    );
-                                                                    num_box(
-                                                                        ui,
-                                                                        (
-                                                                            "eb_s",
-                                                                            active_prof_idx,
-                                                                            active_tpl_idx,
-                                                                        ),
-                                                                        field_w,
-                                                                        &mut tpl.edge_size,
-                                                                        1.0,
-                                                                        24.0,
-                                                                    );
-                                                                    ui.add_space(4.0);
-                                                                    ui.checkbox(
-                                                                        &mut tpl.show_edge_banding,
-                                                                        "Hiển Thị",
-                                                                    );
                                                                 }
                                                             }
                                                         }
@@ -2526,8 +2246,8 @@ fn draw_label_designer_inline(
                         .min(sticker_rect.height() * 0.2);
                     card_painter.rect_stroke(
                         sticker_rect.shrink(off_px),
-                        0.0,
-                        Stroke::new(1.0, Color32::from_rgb(17, 17, 17)),
+                        CornerRadius::same(6),
+                        Stroke::new(1.3, Color32::from_rgb(15, 23, 42)),
                         StrokeKind::Inside,
                     );
                 }
@@ -2645,12 +2365,32 @@ fn draw_label_designer_inline(
                         let a = map_mm(x1, y1);
                         let b = map_mm(x2, y2);
                         let is_sel = cfg_ui.selected_line_idx == Some(li);
+                        let is_spec_dash = ln.id.starts_with("sq_spec_");
+                        let is_subtle = is_spec_dash || ln.id == "sq_h_subhdr";
                         let st = if is_sel {
                             Stroke::new(2.0, COLOR_PRIMARY)
+                        } else if is_subtle {
+                            Stroke::new(0.8, Color32::from_rgb(203, 213, 225))
                         } else {
-                            Stroke::new(1.0, Color32::from_rgb(17, 17, 17))
+                            Stroke::new(1.1, Color32::from_rgb(15, 23, 42))
                         };
-                        card_painter.line_segment([a, b], st);
+                        if is_spec_dash {
+                            let seg_len = 4.0_f32;
+                            let gap_len = 3.0_f32;
+                            let dir = b - a;
+                            let total = dir.length();
+                            if total > 0.1 {
+                                let u = dir / total;
+                                let mut d = 0.0_f32;
+                                while d < total {
+                                    let d_end = (d + seg_len).min(total);
+                                    card_painter.line_segment([a + u * d, a + u * d_end], st);
+                                    d += seg_len + gap_len;
+                                }
+                            }
+                        } else {
+                            card_painter.line_segment([a, b], st);
+                        }
                         if !cfg_ui.label_draw_mode
                             && stage_resp.clicked()
                             && let Some(pos) = stage_resp.interact_pointer_pos()
@@ -2672,110 +2412,7 @@ fn draw_label_designer_inline(
                         map_mm(px, py)
                     };
 
-                    // Mini sheet diagram (`sheet_shape`)
-                    if tpl.sheet_shape.visible {
-                        let s = &tpl.sheet_shape;
-                        let (sx, sy) = if s.center_in_region {
-                            center_shape_in_cell(
-                                s.x,
-                                s.y,
-                                s.width,
-                                s.height,
-                                s.rotate,
-                                draw_w,
-                                draw_h,
-                                tpl_border_off,
-                                &tpl.lines,
-                            )
-                        } else {
-                            (s.x, s.y)
-                        };
-                        let corners = vec![
-                            map_shape_corner(sx, sy, s.rotate, 0.0, 0.0),
-                            map_shape_corner(sx, sy, s.rotate, s.width, 0.0),
-                            map_shape_corner(sx, sy, s.rotate, s.width, s.height),
-                            map_shape_corner(sx, sy, s.rotate, 0.0, s.height),
-                        ];
-                        let is_sel =
-                            matches!(cfg_ui.label_sel, LabelDesignerSelection::Sheet);
-                        card_painter.add(Shape::convex_polygon(
-                            corners.clone(),
-                            Color32::WHITE,
-                            Stroke::new(
-                                if is_sel { 1.5 } else { 1.0 },
-                                if is_sel {
-                                    COLOR_PRIMARY
-                                } else {
-                                    Color32::from_rgb(17, 17, 17)
-                                },
-                            ),
-                        ));
-                        let (uw0, uw1) = (s.width * 0.08, s.width * 0.34);
-                        let (vh0, vh1) = (s.height * 0.06, s.height * 0.24);
-                        let sub_pts = vec![
-                            map_shape_corner(sx, sy, s.rotate, uw0, vh0),
-                            map_shape_corner(sx, sy, s.rotate, uw1, vh0),
-                            map_shape_corner(sx, sy, s.rotate, uw1, vh1),
-                            map_shape_corner(sx, sy, s.rotate, uw0, vh1),
-                        ];
-                        card_painter.add(Shape::convex_polygon(
-                            sub_pts,
-                            Color32::from_rgb(30, 41, 59),
-                            Stroke::NONE,
-                        ));
-                        hit_targets.push((Rect::from_points(&corners), LabelDragTarget::Sheet));
-                    }
-
-                    // Mini part diagram (`part_shape`) + edge banding
-                    if tpl.part_shape.visible {
-                        let p = &tpl.part_shape;
-                        let (px0, py0) = if p.center_in_region {
-                            center_shape_in_cell(
-                                p.x,
-                                p.y,
-                                p.width,
-                                p.height,
-                                p.rotate,
-                                draw_w,
-                                draw_h,
-                                tpl_border_off,
-                                &tpl.lines,
-                            )
-                        } else {
-                            (p.x, p.y)
-                        };
-                        let corners = vec![
-                            map_shape_corner(px0, py0, p.rotate, 0.0, 0.0),
-                            map_shape_corner(px0, py0, p.rotate, p.width, 0.0),
-                            map_shape_corner(px0, py0, p.rotate, p.width, p.height),
-                            map_shape_corner(px0, py0, p.rotate, 0.0, p.height),
-                        ];
-                        let is_sel = matches!(cfg_ui.label_sel, LabelDesignerSelection::Part);
-                        card_painter.add(Shape::convex_polygon(
-                            corners.clone(),
-                            Color32::WHITE,
-                            Stroke::new(
-                                if is_sel { 1.5 } else { 1.0 },
-                                if is_sel {
-                                    COLOR_PRIMARY
-                                } else {
-                                    Color32::from_rgb(17, 17, 17)
-                                },
-                            ),
-                        ));
-                        if tpl.show_edge_banding {
-                            card_painter.line_segment(
-                                [
-                                    map_shape_corner(px0, py0, p.rotate, 0.0, 0.0),
-                                    map_shape_corner(px0, py0, p.rotate, 0.0, p.height),
-                                ],
-                                Stroke::new(2.0, Color32::from_rgb(17, 17, 17)),
-                            );
-                        }
-                        hit_targets.push((Rect::from_points(&corners), LabelDragTarget::Part));
-                    }
-
-                    // QR / Barcode diagram (`qr_shape`)
+                    // QR / Barcode card (`qr_shape`) matching Chin Huei sample sticker
                     if tpl.qr_shape.visible {
                         let q = &tpl.qr_shape;
                         let (qx0, qy0) = if q.center_in_region {
@@ -2801,14 +2438,21 @@ fn draw_label_designer_inline(
                         ];
                         let is_sel =
                             matches!(cfg_ui.label_sel, LabelDesignerSelection::QrCode);
-                        card_painter.add(Shape::convex_polygon(
-                            corners.clone(),
+                        let card_rect = Rect::from_points(&corners);
+                        card_painter.rect(
+                            card_rect,
+                            CornerRadius::same(5),
                             Color32::WHITE,
                             Stroke::new(
                                 if is_sel { 1.5 } else { 1.0 },
-                                if is_sel { COLOR_PRIMARY } else { COLOR_INK },
+                                if is_sel {
+                                    COLOR_PRIMARY
+                                } else {
+                                    Color32::from_rgb(203, 213, 225)
+                                },
                             ),
-                        ));
+                            StrokeKind::Inside,
+                        );
                         if q.code_type.eq_ignore_ascii_case("barcode") {
                             for bi in 0..9 {
                                 if bi % 2 == 0 {
@@ -2828,32 +2472,74 @@ fn draw_label_designer_inline(
                                 }
                             }
                         } else {
-                            for gx in 0..3 {
-                                for gy in 0..3 {
-                                    if (gx + gy) % 2 == 0 {
-                                        let u0 = q.width * (0.12 + gx as f64 * 0.27);
-                                        let u1 = u0 + q.width * 0.22;
-                                        let v0 = q.height * (0.12 + gy as f64 * 0.27);
-                                        let v1 = v0 + q.height * 0.22;
-                                        let cell = vec![
-                                            map_shape_corner(qx0, qy0, q.rotate, u0, v0),
-                                            map_shape_corner(qx0, qy0, q.rotate, u1, v0),
-                                            map_shape_corner(qx0, qy0, q.rotate, u1, v1),
-                                            map_shape_corner(qx0, qy0, q.rotate, u0, v1),
-                                        ];
-                                        card_painter.add(Shape::convex_polygon(
-                                            cell,
-                                            COLOR_INK,
-                                            Stroke::NONE,
-                                        ));
-                                    }
-                                }
+                            // Stylized 5×5 QR preview with 3 finder corners
+                            let n = 5;
+                            let pad_frac = 0.12;
+                            let cell_frac = (1.0 - 2.0 * pad_frac) / (n as f64);
+                            let draw_mod = |gx: usize, gy: usize| {
+                                let u0 = q.width * (pad_frac + gx as f64 * cell_frac);
+                                let u1 = u0 + q.width * cell_frac * 0.88;
+                                let v0 = q.height * (pad_frac + gy as f64 * cell_frac);
+                                let v1 = v0 + q.height * cell_frac * 0.88;
+                                let cell = vec![
+                                    map_shape_corner(qx0, qy0, q.rotate, u0, v0),
+                                    map_shape_corner(qx0, qy0, q.rotate, u1, v0),
+                                    map_shape_corner(qx0, qy0, q.rotate, u1, v1),
+                                    map_shape_corner(qx0, qy0, q.rotate, u0, v1),
+                                ];
+                                card_painter.add(Shape::convex_polygon(
+                                    cell,
+                                    Color32::from_rgb(15, 23, 42),
+                                    Stroke::NONE,
+                                ));
+                            };
+                            for (fx, fy) in [(0, 0), (0, 3), (3, 3)] {
+                                let u0 = q.width * (pad_frac + fx as f64 * cell_frac);
+                                let u1 = u0 + q.width * cell_frac * 1.9;
+                                let v0 = q.height * (pad_frac + fy as f64 * cell_frac);
+                                let v1 = v0 + q.height * cell_frac * 1.9;
+                                let outer = vec![
+                                    map_shape_corner(qx0, qy0, q.rotate, u0, v0),
+                                    map_shape_corner(qx0, qy0, q.rotate, u1, v0),
+                                    map_shape_corner(qx0, qy0, q.rotate, u1, v1),
+                                    map_shape_corner(qx0, qy0, q.rotate, u0, v1),
+                                ];
+                                card_painter.add(Shape::closed_line(
+                                    outer,
+                                    Stroke::new(1.6, Color32::from_rgb(15, 23, 42)),
+                                ));
+                                let iu0 = u0 + q.width * cell_frac * 0.48;
+                                let iu1 = u1 - q.width * cell_frac * 0.48;
+                                let iv0 = v0 + q.height * cell_frac * 0.48;
+                                let iv1 = v1 - q.height * cell_frac * 0.48;
+                                let inner = vec![
+                                    map_shape_corner(qx0, qy0, q.rotate, iu0, iv0),
+                                    map_shape_corner(qx0, qy0, q.rotate, iu1, iv0),
+                                    map_shape_corner(qx0, qy0, q.rotate, iu1, iv1),
+                                    map_shape_corner(qx0, qy0, q.rotate, iu0, iv1),
+                                ];
+                                card_painter.add(Shape::convex_polygon(
+                                    inner,
+                                    Color32::from_rgb(15, 23, 42),
+                                    Stroke::NONE,
+                                ));
+                            }
+                            for (gx, gy) in [
+                                (2, 0),
+                                (4, 0),
+                                (2, 2),
+                                (3, 1),
+                                (4, 2),
+                                (0, 2),
+                                (2, 4),
+                            ] {
+                                draw_mod(gx, gy);
                             }
                         }
-                        hit_targets.push((Rect::from_points(&corners), LabelDragTarget::Qr));
+                        hit_targets.push((card_rect, LabelDragTarget::Qr));
                     }
 
-                    // Render visible text fields with exact rotation & anchor
+                    // Render visible Chin Huei sample-sticker text fields
                     for f in &tpl.fields {
                         if !f.visible {
                             continue;
@@ -2868,27 +2554,35 @@ fn draw_label_designer_inline(
                         } else {
                             FontId::proportional(pt_px)
                         };
-                        let is_black_box = f.black_box
-                            && matches!(
-                                f.key.as_str(),
-                                "sheet_id"
-                                    | "part_id"
-                                    | "package_bundle"
-                                    | "product_number"
-                                    | "part_count"
-                                    | "sheet_thickness"
-                            );
-                        let fg = if is_black_box {
+                        let is_badge = f.black_box && f.key == "seq_badge";
+                        let fg = if is_badge {
                             Color32::WHITE
                         } else {
-                            COLOR_INK
+                            match f.key.as_str() {
+                                "order_header" => Color32::from_rgb(225, 0, 9),
+                                "customer_name" => Color32::from_rgb(51, 65, 85),
+                                "unit_code" => Color32::from_rgb(30, 58, 138),
+                                _ => Color32::from_rgb(15, 23, 42),
+                            }
                         };
-                        let mut job = LayoutJob::simple_singleline(txt, font, fg);
-                        job.halign = if f.center_in_region {
-                            Align::Center
+                        let is_spec_row = matches!(
+                            f.key.as_str(),
+                            "wing_dims" | "color_code" | "open_dir" | "lock_type"
+                        );
+                        let mut job = LayoutJob::default();
+                        if f.center_in_region {
+                            job.halign = Align::Center;
+                        }
+                        if txt.contains('\n') {
+                            for (li, line) in txt.lines().enumerate() {
+                                if li > 0 {
+                                    job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), fg));
+                                }
+                                job.append(line, 0.0, egui::TextFormat::simple(font.clone(), fg));
+                            }
                         } else {
-                            Align::LEFT
-                        };
+                            job.append(&txt, 0.0, egui::TextFormat::simple(font, fg));
+                        }
                         let galley = card_painter.layout_job(job);
                         let a0_rect = galley.rect;
 
@@ -2902,9 +2596,6 @@ fn draw_label_designer_inline(
                                 &tpl.lines,
                             );
                             (map_mm(cell.cx, cell.cy), Align2::CENTER_CENTER)
-                        } else if f.key == "part_name" {
-                            let single_line_mm = f.size * 1.15 * 25.4 / 96.0;
-                            (map_mm(f.x, f.y + single_line_mm), Align2::LEFT_TOP)
                         } else {
                             (map_mm(f.x, f.y), Align2::LEFT_BOTTOM)
                         };
@@ -2925,17 +2616,40 @@ fn draw_label_designer_inline(
                             .collect()
                         };
 
-                        if is_black_box {
+                        if is_spec_row {
+                            let cap_pt = (pt_px * 0.78).clamp(4.0, 48.0);
+                            let cap_font = FontId::proportional(cap_pt);
+                            let cap_galley = card_painter.layout_no_wrap(
+                                f.label.clone(),
+                                cap_font,
+                                Color32::from_rgb(100, 116, 139),
+                            );
+                            let cap_pos = anchor_pos
+                                + rot2
+                                    * Vec2::new(
+                                        0.0,
+                                        -a0_rect.height() - cap_galley.rect.height() - 1.5,
+                                    );
+                            let cap_shape = TextShape::new(
+                                cap_pos,
+                                cap_galley,
+                                Color32::from_rgb(100, 116, 139),
+                            )
+                            .with_angle_and_anchor(total_rot_rad, Align2::LEFT_TOP);
+                            card_painter.add(Shape::Text(cap_shape));
+                        }
+
+                        if is_badge {
                             let pad = Vec2::new(
-                                4.0 * cfg_ui.label_zoom,
+                                5.0 * cfg_ui.label_zoom,
                                 2.0 * cfg_ui.label_zoom,
                             );
                             let bg_corners = map_local_rect(a0_rect.expand2(pad));
-                            card_painter.add(Shape::convex_polygon(
-                                bg_corners,
-                                Color32::BLACK,
-                                Stroke::NONE,
-                            ));
+                            card_painter.rect_filled(
+                                Rect::from_points(&bg_corners),
+                                CornerRadius::same(4),
+                                Color32::from_rgb(15, 23, 42),
+                            );
                         }
 
                         let sel_corners = map_local_rect(a0_rect.expand2(Vec2::new(2.0, 1.0)));
@@ -2974,8 +2688,6 @@ fn draw_label_designer_inline(
                             LabelDragTarget::Field(k) => {
                                 LabelDesignerSelection::Field(k.clone())
                             }
-                            LabelDragTarget::Sheet => LabelDesignerSelection::Sheet,
-                            LabelDragTarget::Part => LabelDesignerSelection::Part,
                             LabelDragTarget::Qr => LabelDesignerSelection::QrCode,
                         };
                     }
@@ -2990,14 +2702,6 @@ fn draw_label_designer_inline(
                                     f.x = round1(f.x + d_mm[0]);
                                     f.y = round1(f.y + d_mm[1]);
                                 }
-                            }
-                            LabelDragTarget::Sheet => {
-                                tpl_mut.sheet_shape.x = round1(tpl_mut.sheet_shape.x + d_mm[0]);
-                                tpl_mut.sheet_shape.y = round1(tpl_mut.sheet_shape.y + d_mm[1]);
-                            }
-                            LabelDragTarget::Part => {
-                                tpl_mut.part_shape.x = round1(tpl_mut.part_shape.x + d_mm[0]);
-                                tpl_mut.part_shape.y = round1(tpl_mut.part_shape.y + d_mm[1]);
                             }
                             LabelDragTarget::Qr => {
                                 tpl_mut.qr_shape.x = round1(tpl_mut.qr_shape.x + d_mm[0]);

@@ -161,6 +161,18 @@ pub struct LabelSettingsStore {
     pub templates: Vec<LabelTemplateConfig>,
 }
 
+pub const SAMPLE_STICKER_FIELD_KEYS: [&str; 9] = [
+    "order_header",
+    "seq_badge",
+    "customer_name",
+    "door_code",
+    "unit_code",
+    "wing_dims",
+    "color_code",
+    "open_dir",
+    "lock_type",
+];
+
 #[allow(clippy::too_many_arguments)]
 fn make_field(
     key: &str,
@@ -186,126 +198,126 @@ fn make_field(
         bold,
         black_box,
         center_in_region: center,
-        only_number: key == "sheet_id",
+        only_number: false,
         show_thickness: false,
-        two_lines: key == "part_dimensions",
+        two_lines: false,
         wrap_chars: 0,
         dim_type: default_dim_type(),
         hole_offset: default_hole_offset(),
     }
 }
 
-fn default_fields_for_60x40() -> Vec<LabelFieldItem> {
+fn default_fields_for_square(size_mm: f64) -> Vec<LabelFieldItem> {
+    let k = size_mm / 80.0;
+    let sc = |v: f64| ((v * k) * 10.0).round() / 10.0;
+    let fz = |v: f64| ((v * (1.0 + (k - 1.0) * 0.65)) * 10.0).round() / 10.0;
+    let mut unit_code = make_field(
+        "unit_code",
+        "Mã Định Danh",
+        "CH-20261210-088-D01-01",
+        fz(7.2),
+        sc(4.5),
+        sc(11.0),
+        true,
+        true,
+        false,
+        false,
+    );
+    unit_code.wrap_chars = 18;
     vec![
-        make_field("sheet_id", "ID Tấm", "9", 12.0, 5.0, 2.5, true, true, false, true),
-        make_field("part_id", "ID Chi Tiết", "999", 12.0, 2.0, 6.5, true, true, true, true),
         make_field(
-            "part_name",
-            "Tên Chi Tiết",
-            "Tên Chi Tiết",
-            11.0,
-            10.0,
-            36.0,
+            "order_header",
+            "Tiêu đề & Mã đơn",
+            "CHIN HUEI · #CH-20261210-088",
+            fz(8.8),
+            sc(3.5),
+            sc(70.5),
             true,
-            false,
-            false,
-            false,
-        ),
-        make_field("group_name", "Tên Nhóm", "Tên Nhóm", 10.0, 14.0, 43.5, true, false, false, false),
-        make_field(
-            "part_dimensions",
-            "Kích Thước",
-            "1000 x 1000",
-            8.5,
-            34.2,
-            54.0,
             true,
-            false,
-            false,
-            true,
-        ),
-        make_field(
-            "company_name",
-            "Vật Liệu",
-            "Vật Liệu",
-            10.0,
-            35.0,
-            3.0,
-            false,
-            false,
             false,
             false,
         ),
         make_field(
-            "company",
-            "Tên Công Ty",
-            "Tên Công Ty",
-            11.0,
-            4.0,
-            53.5,
+            "seq_badge",
+            "STT Cánh",
+            "D01-01/03",
+            fz(8.4),
+            sc(59.5),
+            sc(70.5),
+            true,
+            true,
+            true,
+            false,
+        ),
+        make_field(
+            "customer_name",
+            "Khách Hàng",
+            "KH: Anh Minh (Biệt thự Q7)",
+            fz(8.0),
+            sc(3.5),
+            sc(61.8),
             true,
             false,
             false,
             false,
         ),
         make_field(
-            "project_name",
-            "Tên Công Trình",
-            "Tên Công Trình",
-            11.0,
-            4.0,
-            49.0,
+            "door_code",
+            "Mã Cửa",
+            "CH-PHANG-02",
+            fz(8.6),
+            sc(54.0),
+            sc(61.8),
             true,
-            false,
-            false,
-            false,
-        ),
-        make_field("room_name", "Tên Phòng", "Phòng Ngủ", 13.0, 34.0, 16.0, false, true, false, false),
-        make_field(
-            "sheet_thickness",
-            "Độ Dày Tấm",
-            "42mm",
-            10.0,
-            2.2,
-            10.0,
-            false,
             true,
             false,
             false,
         ),
-        make_field("package_bundle", "Số Kiện", "K01", 14.0, 32.0, 1.3, false, true, false, false),
+        unit_code,
         make_field(
-            "product_number",
-            "Số Sản Phẩm",
-            "SP01",
-            14.0,
-            20.0,
-            1.3,
-            false,
+            "wing_dims",
+            "KT Cánh",
+            "830×2150mm",
+            fz(9.0),
+            sc(42.5),
+            sc(47.0),
+            true,
             true,
             false,
             false,
         ),
         make_field(
-            "part_count",
-            "Số Lượng chi tiết / sản phẩm",
-            "1/1",
-            14.0,
-            26.0,
-            1.3,
-            false,
+            "color_code",
+            "Mã Màu",
+            "W20 · Vân Gỗ",
+            fz(9.0),
+            sc(42.5),
+            sc(34.0),
+            true,
             true,
             false,
             false,
         ),
         make_field(
-            "horizontal_holes",
-            "Kích Thước Lỗ Ngang",
-            "8",
-            6.0,
-            0.0,
-            0.0,
+            "open_dir",
+            "Hướng Mở",
+            "Mở Trái",
+            fz(9.0),
+            sc(42.5),
+            sc(21.0),
+            true,
+            true,
             false,
+            false,
+        ),
+        make_field(
+            "lock_type",
+            "Loại Khóa",
+            "Tay gạt điện tử",
+            fz(9.0),
+            sc(42.5),
+            sc(8.0),
+            true,
             true,
             false,
             false,
@@ -313,38 +325,45 @@ fn default_fields_for_60x40() -> Vec<LabelFieldItem> {
     ]
 }
 
-fn default_fields_for_square(size_mm: f64) -> Vec<LabelFieldItem> {
+fn square_sample_lines(size_mm: f64) -> Vec<LabelLine> {
     let k = size_mm / 80.0;
     let sc = |v: f64| ((v * k) * 10.0).round() / 10.0;
-    let fz = |v: f64| ((v * (1.0 + (k - 1.0) * 0.65)) * 10.0).round() / 10.0;
-    let mut part_dim = make_field(
-        "part_dimensions",
-        "Kích Thước",
-        "800 × 2150 mm",
-        fz(11.0),
-        sc(27.0),
-        sc(5.0),
-        true,
-        true,
-        false,
-        true,
-    );
-    part_dim.two_lines = false;
     vec![
-        make_field("sheet_id", "ID Tấm", "1", fz(11.0), sc(9.0), sc(76.5), true, true, true, true),
-        make_field("part_id", "ID Chi Tiết", "01", fz(11.0), sc(9.0), sc(69.5), true, true, true, true),
-        make_field("part_name", "Tên Chi Tiết", "CH-PHANG-02", fz(11.5), sc(3.0), sc(14.5), true, true, false, false),
-        make_field("group_name", "Tên Nhóm", "Màu: W20 · Mở Trái", fz(9.5), sc(42.0), sc(14.5), true, false, false, false),
-        part_dim,
-        make_field("company_name", "Vật Liệu", "Composite", fz(9.5), sc(44.0), sc(24.0), false, false, false, false),
-        make_field("company", "Tên Công Ty", "CHIN HUEI PLASTIC", fz(12.0), sc(20.5), sc(74.0), true, true, false, false),
-        make_field("project_name", "Tên Công Trình", "Đơn Hàng Cửa Composite", fz(10.0), sc(20.5), sc(68.0), true, false, false, false),
-        make_field("room_name", "Tên Phòng", "Phòng Ngủ", fz(11.0), sc(44.0), sc(56.0), false, true, false, false),
-        make_field("sheet_thickness", "Độ Dày Tấm", "42mm", fz(10.0), sc(44.0), sc(50.0), false, true, false, false),
-        make_field("package_bundle", "Số Kiện", "K01", fz(11.0), sc(58.0), sc(61.0), false, true, false, false),
-        make_field("product_number", "Số Sản Phẩm", "SP01", fz(11.0), sc(44.0), sc(61.0), false, true, false, false),
-        make_field("part_count", "Số Lượng chi tiết / sản phẩm", "1/1", fz(11.5), sc(67.0), sc(5.0), true, true, false, true),
-        make_field("horizontal_holes", "Kích Thước Lỗ Ngang", "8", fz(7.0), 0.0, 0.0, false, true, false, false),
+        LabelLine {
+            id: "sq_h_hdr".into(),
+            x1: sc(2.0),
+            y1: sc(68.0),
+            x2: sc(78.0),
+            y2: sc(68.0),
+        },
+        LabelLine {
+            id: "sq_h_subhdr".into(),
+            x1: sc(2.0),
+            y1: sc(59.0),
+            x2: sc(78.0),
+            y2: sc(59.0),
+        },
+        LabelLine {
+            id: "sq_spec_d1".into(),
+            x1: sc(42.0),
+            y1: sc(45.0),
+            x2: sc(76.0),
+            y2: sc(45.0),
+        },
+        LabelLine {
+            id: "sq_spec_d2".into(),
+            x1: sc(42.0),
+            y1: sc(32.0),
+            x2: sc(76.0),
+            y2: sc(32.0),
+        },
+        LabelLine {
+            id: "sq_spec_d3".into(),
+            x1: sc(42.0),
+            y1: sc(19.0),
+            x2: sc(76.0),
+            y2: sc(19.0),
+        },
     ]
 }
 
@@ -356,7 +375,7 @@ impl LabelTemplateConfig {
             font: "Arial".into(),
             width: 80.0,
             height: 80.0,
-            border_offset: 0.5,
+            border_offset: 2.0,
             rotate_print_90: false,
             is_default: true,
             coordinate_origin: "bottom_left".into(),
@@ -364,45 +383,31 @@ impl LabelTemplateConfig {
             sub_width: 80.0,
             sub_height: 80.0,
             show_sheet_mini: false,
-            show_part_mini: true,
+            show_part_mini: false,
             show_qr: true,
             qr_content: "{work_item_qr}".into(),
-            show_edge_banding: true,
+            show_edge_banding: false,
             sheet_shape: LabelBoxShape {
                 visible: false,
                 ..LabelBoxShape::default_sheet()
             },
             part_shape: LabelBoxShape {
-                code_type: String::new(),
-                width: 24.0,
-                height: 34.0,
-                x: 48.0,
-                y: 26.0,
-                rotate: 0.0,
-                visible: true,
-                center_in_region: true,
+                visible: false,
+                ..LabelBoxShape::default_part()
             },
             qr_shape: LabelBoxShape {
                 code_type: "qr".into(),
-                width: 30.0,
-                height: 30.0,
-                x: 5.0,
-                y: 28.0,
+                width: 32.0,
+                height: 32.0,
+                x: 5.5,
+                y: 18.5,
                 rotate: 0.0,
                 visible: true,
-                center_in_region: true,
+                center_in_region: false,
             },
-            edge_distance: 1.2,
+            edge_distance: 0.0,
             edge_size: 7.0,
-            lines: vec![
-                LabelLine { id: "sq_h_top".into(), x1: 0.5, y1: 66.0, x2: 79.5, y2: 66.0 },
-                LabelLine { id: "sq_h_hdr".into(), x1: 0.5, y1: 73.0, x2: 18.0, y2: 73.0 },
-                LabelLine { id: "sq_v_hdr".into(), x1: 18.0, y1: 66.0, x2: 18.0, y2: 79.5 },
-                LabelLine { id: "sq_v_mid".into(), x1: 40.0, y1: 20.0, x2: 40.0, y2: 66.0 },
-                LabelLine { id: "sq_h_bot".into(), x1: 0.5, y1: 20.0, x2: 79.5, y2: 20.0 },
-                LabelLine { id: "sq_h_sub".into(), x1: 0.5, y1: 10.0, x2: 79.5, y2: 10.0 },
-                LabelLine { id: "sq_v_cnt".into(), x1: 54.0, y1: 0.5, x2: 54.0, y2: 10.0 },
-            ],
+            lines: square_sample_lines(80.0),
             sub_lines: Vec::new(),
             fields: default_fields_for_square(80.0),
         }
@@ -415,7 +420,7 @@ impl LabelTemplateConfig {
             font: "Arial".into(),
             width: 100.0,
             height: 100.0,
-            border_offset: 0.5,
+            border_offset: 2.5,
             rotate_print_90: false,
             is_default: false,
             coordinate_origin: "bottom_left".into(),
@@ -423,172 +428,34 @@ impl LabelTemplateConfig {
             sub_width: 100.0,
             sub_height: 100.0,
             show_sheet_mini: false,
-            show_part_mini: true,
+            show_part_mini: false,
             show_qr: true,
             qr_content: "{work_item_qr}".into(),
-            show_edge_banding: true,
+            show_edge_banding: false,
             sheet_shape: LabelBoxShape {
                 visible: false,
                 ..LabelBoxShape::default_sheet()
             },
             part_shape: LabelBoxShape {
-                code_type: String::new(),
-                width: 30.0,
-                height: 42.0,
-                x: 60.0,
-                y: 32.0,
-                rotate: 0.0,
-                visible: true,
-                center_in_region: true,
+                visible: false,
+                ..LabelBoxShape::default_part()
             },
             qr_shape: LabelBoxShape {
                 code_type: "qr".into(),
-                width: 38.0,
-                height: 38.0,
-                x: 6.0,
-                y: 34.0,
+                width: 40.0,
+                height: 40.0,
+                x: 6.9,
+                y: 23.1,
                 rotate: 0.0,
                 visible: true,
-                center_in_region: true,
+                center_in_region: false,
             },
-            edge_distance: 1.5,
+            edge_distance: 0.0,
             edge_size: 8.0,
-            lines: vec![
-                LabelLine { id: "sq_h_top".into(), x1: 0.5, y1: 82.5, x2: 99.5, y2: 82.5 },
-                LabelLine { id: "sq_h_hdr".into(), x1: 0.5, y1: 91.25, x2: 22.5, y2: 91.25 },
-                LabelLine { id: "sq_v_hdr".into(), x1: 22.5, y1: 82.5, x2: 22.5, y2: 99.5 },
-                LabelLine { id: "sq_v_mid".into(), x1: 50.0, y1: 25.0, x2: 50.0, y2: 82.5 },
-                LabelLine { id: "sq_h_bot".into(), x1: 0.5, y1: 25.0, x2: 99.5, y2: 25.0 },
-                LabelLine { id: "sq_h_sub".into(), x1: 0.5, y1: 12.5, x2: 99.5, y2: 12.5 },
-                LabelLine { id: "sq_v_cnt".into(), x1: 67.5, y1: 0.5, x2: 67.5, y2: 12.5 },
-            ],
+            lines: square_sample_lines(100.0),
             sub_lines: Vec::new(),
             fields: default_fields_for_square(100.0),
         }
-    }
-
-    pub fn preset_60x40() -> Self {
-        Self {
-            id: "label_preset_1".into(),
-            name: "Mẫu 1".into(),
-            font: "Arial".into(),
-            width: 60.0,
-            height: 40.0,
-            border_offset: 0.1,
-            rotate_print_90: true,
-            is_default: true,
-            coordinate_origin: "bottom_left".into(),
-            create_sub_label: false,
-            sub_width: 60.0,
-            sub_height: 40.0,
-            show_sheet_mini: true,
-            show_part_mini: true,
-            show_qr: false,
-            qr_content: "{sheet_id}_{part_id}".into(),
-            show_edge_banding: true,
-            sheet_shape: LabelBoxShape::default_sheet(),
-            part_shape: LabelBoxShape::default_part(),
-            qr_shape: LabelBoxShape::default_qr(),
-            edge_distance: 1.2,
-            edge_size: 7.0,
-            lines: vec![
-                LabelLine {
-                    id: "m1_h0".into(),
-                    x1: 0.1,
-                    y1: 6.35,
-                    x2: 11.5,
-                    y2: 6.35,
-                },
-                LabelLine {
-                    id: "m1_s".into(),
-                    x1: 11.5,
-                    y1: 0.1,
-                    x2: 11.5,
-                    y2: 14.0,
-                },
-                LabelLine {
-                    id: "m1_1".into(),
-                    x1: 0.1,
-                    y1: 14.0,
-                    x2: 39.9,
-                    y2: 14.0,
-                },
-                LabelLine {
-                    id: "m1_5".into(),
-                    x1: 0.1,
-                    y1: 31.0,
-                    x2: 39.9,
-                    y2: 31.0,
-                },
-                LabelLine {
-                    id: "m1_6".into(),
-                    x1: 0.1,
-                    y1: 42.0,
-                    x2: 39.9,
-                    y2: 42.0,
-                },
-                LabelLine {
-                    id: "m1_7".into(),
-                    x1: 0.1,
-                    y1: 48.0,
-                    x2: 39.9,
-                    y2: 48.0,
-                },
-                LabelLine {
-                    id: "m1_8".into(),
-                    x1: 28.5,
-                    y1: 48.0,
-                    x2: 28.5,
-                    y2: 59.9,
-                },
-            ],
-            sub_lines: Vec::new(),
-            fields: default_fields_for_60x40(),
-        }
-    }
-
-    pub fn preset_70x50() -> Self {
-        let mut t = Self::preset_60x40();
-        t.id = "label_preset_2".into();
-        t.name = "Mẫu 2".into();
-        t.is_default = false;
-        t.width = 70.0;
-        t.height = 50.0;
-        t.sub_width = 70.0;
-        t.sub_height = 50.0;
-        t.show_qr = true;
-        t.qr_shape.visible = true;
-        t.lines = vec![
-            LabelLine {
-                id: "l1".into(),
-                x1: 13.0,
-                y1: 0.5,
-                x2: 13.0,
-                y2: 16.0,
-            },
-            LabelLine {
-                id: "l2".into(),
-                x1: 0.5,
-                y1: 16.0,
-                x2: 69.5,
-                y2: 16.0,
-            },
-            LabelLine {
-                id: "l3".into(),
-                x1: 0.5,
-                y1: 38.0,
-                x2: 69.5,
-                y2: 38.0,
-            },
-            LabelLine {
-                id: "l4".into(),
-                x1: 34.0,
-                y1: 38.0,
-                x2: 34.0,
-                y2: 49.5,
-            },
-        ];
-        t
     }
 
     pub fn field_mut(&mut self, key: &str) -> Option<&mut LabelFieldItem> {
@@ -597,6 +464,70 @@ impl LabelTemplateConfig {
 
     pub fn field(&self, key: &str) -> Option<&LabelFieldItem> {
         self.fields.iter().find(|f| f.key == key)
+    }
+}
+
+fn normalize_square_template(
+    existing: Option<LabelTemplateConfig>,
+    size_mm: f64,
+) -> LabelTemplateConfig {
+    let mut base = if size_mm >= 95.0 {
+        LabelTemplateConfig::preset_100x100()
+    } else {
+        LabelTemplateConfig::preset_80x80()
+    };
+    let Some(mut tpl) = existing else {
+        return base;
+    };
+    let has_sample_fields = tpl
+        .fields
+        .iter()
+        .any(|f| SAMPLE_STICKER_FIELD_KEYS.contains(&f.key.as_str()));
+
+    if has_sample_fields {
+        let mut merged_fields = Vec::with_capacity(SAMPLE_STICKER_FIELD_KEYS.len());
+        for key in SAMPLE_STICKER_FIELD_KEYS {
+            if let Some(mut f) = tpl.fields.iter().find(|f| f.key == key).cloned() {
+                f.label = human_label_for_key(key).to_string();
+                merged_fields.push(f);
+            } else if let Some(def) = base.fields.iter().find(|f| f.key == key).cloned() {
+                merged_fields.push(def);
+            }
+        }
+        tpl.id = base.id;
+        if tpl.name.trim().is_empty() {
+            tpl.name = base.name;
+        }
+        if tpl.font.trim().is_empty() {
+            tpl.font = base.font;
+        }
+        tpl.width = size_mm;
+        tpl.height = size_mm;
+        tpl.sub_width = size_mm;
+        tpl.sub_height = size_mm;
+        tpl.border_offset = tpl.border_offset.max(0.0);
+        tpl.create_sub_label = false;
+        tpl.show_sheet_mini = false;
+        tpl.show_part_mini = false;
+        tpl.show_edge_banding = false;
+        tpl.sheet_shape.visible = false;
+        tpl.part_shape.visible = false;
+        tpl.show_qr = tpl.qr_shape.visible;
+        tpl.sub_lines.clear();
+        tpl.fields = merged_fields;
+        tpl
+    } else {
+        if !tpl.font.trim().is_empty() {
+            base.font = tpl.font;
+        }
+        base.border_offset = tpl.border_offset.max(0.0);
+        base.rotate_print_90 = tpl.rotate_print_90;
+        base.is_default = tpl.is_default;
+        let qr_trim = tpl.qr_content.trim();
+        if !qr_trim.is_empty() && qr_trim != "{sheet_id}_{part_id}" {
+            base.qr_content = tpl.qr_content;
+        }
+        base
     }
 }
 
@@ -617,57 +548,47 @@ impl LabelSettingsStore {
     }
 
     pub fn ensure_square_qr_presets(&mut self) {
-        let has_80 = self
-            .templates
-            .iter()
-            .any(|t| (t.width - 80.0).abs() < 0.5 && (t.height - 80.0).abs() < 0.5);
-        if !has_80 {
-            self.templates.insert(0, LabelTemplateConfig::preset_80x80());
-        }
-        let has_100 = self
-            .templates
-            .iter()
-            .any(|t| (t.width - 100.0).abs() < 0.5 && (t.height - 100.0).abs() < 0.5);
-        if !has_100 {
-            self.templates.push(LabelTemplateConfig::preset_100x100());
-        }
-        if self.active_template_id == "label_preset_1"
-            && let Some(idx_80) = self
-                .templates
-                .iter()
-                .position(|t| (t.width - 80.0).abs() < 0.5 && (t.height - 80.0).abs() < 0.5)
-        {
-            for t in &mut self.templates {
-                t.is_default = false;
+        let was_active_100 = self.active_template_id == "label_preset_100x100"
+            || self.templates.iter().any(|t| {
+                t.id == self.active_template_id
+                    && (t.width - 100.0).abs() < 0.5
+                    && (t.height - 100.0).abs() < 0.5
+            });
+
+        let mut existing_80: Option<LabelTemplateConfig> = None;
+        let mut existing_100: Option<LabelTemplateConfig> = None;
+        for t in std::mem::take(&mut self.templates) {
+            if existing_80.is_none()
+                && (t.width - 80.0).abs() < 0.5
+                && (t.height - 80.0).abs() < 0.5
+            {
+                existing_80 = Some(t);
+            } else if existing_100.is_none()
+                && (t.width - 100.0).abs() < 0.5
+                && (t.height - 100.0).abs() < 0.5
+            {
+                existing_100 = Some(t);
             }
-            self.templates[idx_80].is_default = true;
-            self.active_template_id = self.templates[idx_80].id.clone();
         }
-        self.ensure_non_empty();
+
+        let was_default_100 = existing_100.as_ref().is_some_and(|t| t.is_default)
+            && !existing_80.as_ref().is_some_and(|t| t.is_default);
+
+        let mut t80 = normalize_square_template(existing_80, 80.0);
+        let mut t100 = normalize_square_template(existing_100, 100.0);
+        t80.is_default = !was_default_100;
+        t100.is_default = was_default_100;
+
+        self.templates = vec![t80, t100];
+        self.active_template_id = if was_active_100 {
+            "label_preset_100x100".into()
+        } else {
+            "label_preset_80x80".into()
+        };
     }
 
     pub fn ensure_non_empty(&mut self) {
-        if self.templates.is_empty() {
-            self.templates.push(LabelTemplateConfig::preset_80x80());
-        }
-        for tpl in &mut self.templates {
-            for def in default_fields_for_60x40() {
-                if !tpl.fields.iter().any(|f| f.key == def.key) {
-                    tpl.fields.push(def);
-                }
-            }
-        }
-        if !self
-            .templates
-            .iter()
-            .any(|t| t.id == self.active_template_id)
-        {
-            self.active_template_id = self.templates[0].id.clone();
-        }
-        if !self.templates.iter().any(|t| t.is_default) {
-            let idx = self.active_index();
-            self.templates[idx].is_default = true;
-        }
+        self.ensure_square_qr_presets();
     }
 
     pub fn active_index(&self) -> usize {
@@ -746,40 +667,18 @@ fn val_str(v: Option<&Value>, fallback: &str) -> String {
 
 fn human_label_for_key(key: &str) -> &'static str {
     match key {
-        "part_name" => "Tên Chi Tiết",
-        "group_name" => "Tên Nhóm",
-        "room_name" => "Tên Phòng",
-        "company_name" => "Vật Liệu",
-        "company" => "Tên Công Ty",
-        "sheet_id" => "ID Tấm",
-        "part_id" => "ID Chi Tiết",
-        "part_dimensions" => "Kích Thước",
-        "project_name" => "Tên Công Trình",
-        "sheet_thickness" => "Độ Dày Tấm",
-        "package_bundle" => "Số Kiện",
-        "product_number" => "Số Sản Phẩm",
-        "part_count" => "Số Lượng chi tiết / sản phẩm",
-        "horizontal_holes" => "Kích Thước Lỗ Ngang",
+        "order_header" => "Tiêu đề & Mã đơn",
+        "seq_badge" => "STT Cánh",
+        "customer_name" => "Khách Hàng",
+        "door_code" => "Mã Cửa",
+        "unit_code" => "Mã Định Danh",
+        "wing_dims" => "KT Cánh",
+        "color_code" => "Mã Màu",
+        "open_dir" => "Hướng Mở",
+        "lock_type" => "Loại Khóa",
         _ => "Trường Thông Tin",
     }
 }
-
-const KNOWN_TEXT_KEYS: [&str; 14] = [
-    "part_name",
-    "group_name",
-    "room_name",
-    "company_name",
-    "company",
-    "sheet_id",
-    "part_id",
-    "part_dimensions",
-    "horizontal_holes",
-    "package_bundle",
-    "product_number",
-    "part_count",
-    "sheet_thickness",
-    "project_name",
-];
 
 fn parse_lines(arr_opt: Option<&Value>) -> Vec<LabelLine> {
     let mut lines = Vec::new();
@@ -865,9 +764,9 @@ fn parse_template_from_value(v: &Value, idx: usize) -> Option<LabelTemplateConfi
         .map(|o| val_f64(o.get("size"), 7.0).max(1.0))
         .unwrap_or(7.0);
 
-    let defaults = default_fields_for_60x40();
+    let defaults = default_fields_for_square(width);
     let mut fields = Vec::new();
-    for key in KNOWN_TEXT_KEYS {
+    for key in SAMPLE_STICKER_FIELD_KEYS {
         let def = defaults
             .iter()
             .find(|d| d.key == key)
@@ -965,7 +864,7 @@ pub fn load_public_mn_gcode_labels() -> Option<LabelSettingsStore> {
         project_name: "Đơn Hàng Cửa Composite".into(),
         templates,
     };
-    store.ensure_non_empty();
+    store.ensure_square_qr_presets();
     Some(store)
 }
 

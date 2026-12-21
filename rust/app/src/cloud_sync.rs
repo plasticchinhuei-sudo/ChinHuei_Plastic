@@ -26,8 +26,10 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const DEFAULT_API_BASE: &str = "https://chinhuei-api.chinhuei-cloudflare-api.workers.dev";
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub fn default_api_base() -> &'static str {
+    crate::obf_secrets::api_base()
+}
+pub const APP_VERSION: &str = env!("CHINHUEI_APP_VERSION");
 const OFFLINE_GRACE_SECS: u64 = 7 * 86_400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,7 +160,7 @@ impl CloudSyncState {
                 "Đang xác thực lại phiên với máy chủ ChinHuei...".into(),
             ),
             None => (
-                DEFAULT_API_BASE.into(),
+                default_api_base().into(),
                 String::new(),
                 String::new(),
                 LicenseStatus::Unactivated,
@@ -575,10 +577,179 @@ pub fn license_file_path() -> PathBuf {
     PathBuf::from(r"C:\Users\Public\ChinHuei_Door_Studio\license.json")
 }
 
+const SEAL_PREFIX: &str = "CHENC1:";
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let hex = sha256_hex(data);
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    }
+    out
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        out.push(u8::from_str_radix(&s[i..i + 2], 16).ok()?);
+    }
+    Some(out)
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha256_bytes(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(data);
+    let inner_hash = sha256_bytes(&inner);
+
+    let mut outer = Vec::with_capacity(64 + 32);
+    outer.extend_from_slice(&opad);
+    outer.extend_from_slice(&inner_hash);
+    sha256_bytes(&outer)
+}
+
+fn xor_keystream(data: &[u8], enc_key: &[u8; 32], nonce: &[u8; 16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut counter: u32 = 0;
+    let mut offset = 0usize;
+    let mut block_in = [0u8; 52];
+    block_in[..32].copy_from_slice(enc_key);
+    block_in[32..48].copy_from_slice(nonce);
+    while offset < data.len() {
+        block_in[48..52].copy_from_slice(&counter.to_le_bytes());
+        let ks = sha256_bytes(&block_in);
+        let take = (data.len() - offset).min(32);
+        for i in 0..take {
+            out.push(data[offset + i] ^ ks[i]);
+        }
+        offset += take;
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+fn derive_local_keys(machine_key: &str, purpose: &str) -> ([u8; 32], [u8; 32]) {
+    let enc_key = sha256_bytes(format!("CH_ENC_V1|{purpose}|{machine_key}").as_bytes());
+    let mac_key = sha256_bytes(format!("CH_MAC_V1|{purpose}|{machine_key}").as_bytes());
+    (enc_key, mac_key)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn seal_local_json(plaintext: &str, machine_key: &str, purpose: &str) -> String {
+    let (enc_key, mac_key) = derive_local_keys(machine_key, purpose);
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let nonce_full = sha256_bytes(
+        format!(
+            "CH_NONCE|{}|{}|{}|{now_nanos}",
+            purpose,
+            std::process::id(),
+            plaintext.len()
+        )
+        .as_bytes(),
+    );
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&nonce_full[..16]);
+
+    let ct = xor_keystream(plaintext.as_bytes(), &enc_key, &nonce);
+    let mut mac_input = Vec::with_capacity(16 + ct.len());
+    mac_input.extend_from_slice(&nonce);
+    mac_input.extend_from_slice(&ct);
+    let mac = hmac_sha256(&mac_key, &mac_input);
+
+    format!(
+        "{SEAL_PREFIX}{}:{}:{}",
+        hex_encode(&nonce),
+        hex_encode(&ct),
+        hex_encode(&mac)
+    )
+}
+
+pub fn unseal_local_json(raw: &str, machine_key: &str, purpose: &str) -> Option<String> {
+    let rest = raw.trim().strip_prefix(SEAL_PREFIX)?;
+    let mut parts = rest.split(':');
+    let nonce_hex = parts.next()?;
+    let ct_hex = parts.next()?;
+    let mac_hex = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let nonce_vec = hex_decode(nonce_hex)?;
+    if nonce_vec.len() != 16 {
+        return None;
+    }
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&nonce_vec);
+    let ct = hex_decode(ct_hex)?;
+    let mac = hex_decode(mac_hex)?;
+
+    let (enc_key, mac_key) = derive_local_keys(machine_key, purpose);
+    let mut mac_input = Vec::with_capacity(16 + ct.len());
+    mac_input.extend_from_slice(&nonce);
+    mac_input.extend_from_slice(&ct);
+    let expected_mac = hmac_sha256(&mac_key, &mac_input);
+    if !constant_time_eq(&mac, &expected_mac) {
+        return None;
+    }
+    let pt = xor_keystream(&ct, &enc_key, &nonce);
+    String::from_utf8(pt).ok()
+}
+
 fn load_cached_license() -> Option<CachedLicense> {
     let p = license_file_path();
     let raw = fs::read_to_string(p).ok()?;
-    serde_json::from_str::<CachedLicense>(&raw).ok()
+    let trimmed = raw.trim();
+    let hwid = compute_machine_hwid();
+    if trimmed.starts_with(SEAL_PREFIX) {
+        let plain = unseal_local_json(trimmed, &hwid, "license_v1")?;
+        return serde_json::from_str::<CachedLicense>(&plain).ok();
+    }
+    if trimmed.starts_with('{') {
+        // Legacy plaintext migration (one-time) only when HWID matches this PC.
+        let lic = serde_json::from_str::<CachedLicense>(trimmed).ok()?;
+        if lic.machine_hwid == hwid {
+            let _ = save_cached_license(&lic);
+            return Some(lic);
+        }
+    }
+    None
 }
 
 fn save_cached_license(lic: &CachedLicense) -> Result<(), String> {
@@ -587,7 +758,13 @@ fn save_cached_license(lic: &CachedLicense) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("Lỗi tạo thư mục license: {e}"))?;
     }
     let text = serde_json::to_string_pretty(lic).map_err(|e| format!("Lỗi serialize: {e}"))?;
-    fs::write(p, text).map_err(|e| format!("Lỗi ghi license.json: {e}"))
+    let sealed = seal_local_json(&text, &compute_machine_hwid(), "license_v1");
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, sealed.as_bytes()).map_err(|e| format!("Lỗi ghi tạm license.json: {e}"))?;
+    if p.exists() {
+        let _ = fs::remove_file(&p);
+    }
+    fs::rename(&tmp, &p).map_err(|e| format!("Lỗi lưu license.json: {e}"))
 }
 
 fn remove_cached_license() -> Result<(), String> {
@@ -625,7 +802,12 @@ pub fn compute_machine_hwid() -> String {
     let comp = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "CH-PC".into());
-    let seed = format!("CHINHUEI_HWID|{}|{}", guid.trim(), comp.trim());
+    let seed = format!(
+        "{}{}|{}",
+        crate::obf_secrets::hwid_seed_prefix(),
+        guid.trim(),
+        comp.trim()
+    );
     let digest = sha256_hex(seed.as_bytes());
     format!("CH-HWID-{}", digest[..16].to_ascii_uppercase())
 }
@@ -1114,10 +1296,10 @@ fn download_and_launch_updater(info: &UpdateInfo) -> Result<(), String> {
 }
 
 pub fn compare_semver(a: &str, b: &str) -> Ordering {
-    let parse = |s: &str| -> [u32; 3] {
+    let parse = |s: &str| -> [u32; 4] {
         let clean = s.trim().trim_start_matches(['v', 'V']);
-        let mut out = [0u32; 3];
-        for (i, part) in clean.split('.').take(3).enumerate() {
+        let mut out = [0u32; 4];
+        for (i, part) in clean.split('.').take(4).enumerate() {
             let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
             out[i] = digits.parse::<u32>().unwrap_or(0);
         }
@@ -1740,6 +1922,48 @@ mod tests {
         assert_eq!(compare_semver("0.2.0", "0.1.9"), Ordering::Greater);
         assert_eq!(compare_semver("v1.0.0", "0.9.9"), Ordering::Greater);
         assert_eq!(compare_semver("0.1.0", "0.1.1"), Ordering::Less);
+        assert_eq!(compare_semver("0.0.0.1", "0.0.0.2"), Ordering::Less);
+        assert_eq!(compare_semver("0.0.0.1", "0.0.0.1"), Ordering::Equal);
+        assert_eq!(compare_semver("0.0.0.1", "0.1.0"), Ordering::Less);
+        assert_eq!(compare_semver("1.0.0.0", "0.9.9.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn local_json_seal_roundtrip_and_tamper_detection() {
+        let payload = r#"{"role":"viewer","verified_at_unix":1000}"#;
+        let sealed = seal_local_json(payload, "CH-HWID-AAA", "license_v1");
+        assert!(sealed.starts_with(SEAL_PREFIX));
+        assert!(!sealed.contains("viewer"));
+        assert_eq!(
+            unseal_local_json(&sealed, "CH-HWID-AAA", "license_v1").as_deref(),
+            Some(payload)
+        );
+        // Wrong machine key must fail
+        assert!(unseal_local_json(&sealed, "CH-HWID-BBB", "license_v1").is_none());
+        // Tampered ciphertext must fail
+        let mut parts: Vec<String> = sealed
+            .strip_prefix(SEAL_PREFIX)
+            .unwrap()
+            .split(':')
+            .map(String::from)
+            .collect();
+        let mut ct_bytes = hex_decode(&parts[1]).unwrap();
+        ct_bytes[0] ^= 0x01;
+        parts[1] = hex_encode(&ct_bytes);
+        let bad_ct = format!("{SEAL_PREFIX}{}", parts.join(":"));
+        assert!(unseal_local_json(&bad_ct, "CH-HWID-AAA", "license_v1").is_none());
+        // Tampered MAC must fail
+        let mut parts2: Vec<String> = sealed
+            .strip_prefix(SEAL_PREFIX)
+            .unwrap()
+            .split(':')
+            .map(String::from)
+            .collect();
+        let mut mac_bytes = hex_decode(&parts2[2]).unwrap();
+        mac_bytes[0] ^= 0xFF;
+        parts2[2] = hex_encode(&mac_bytes);
+        let bad_mac = format!("{SEAL_PREFIX}{}", parts2.join(":"));
+        assert!(unseal_local_json(&bad_mac, "CH-HWID-AAA", "license_v1").is_none());
     }
 
     #[test]
@@ -1754,7 +1978,7 @@ mod tests {
     #[test]
     fn offline_grace_respects_hwid_and_window() {
         let cached = CachedLicense {
-            api_base: DEFAULT_API_BASE.into(),
+            api_base: default_api_base().into(),
             auth_mode: "license".into(),
             account_id: String::new(),
             license_key: "CH-AAAA-BBBB-CCCC-DDDD".into(),
@@ -1786,7 +2010,7 @@ mod tests {
         ));
 
         let acct_cached = CachedLicense {
-            api_base: DEFAULT_API_BASE.into(),
+            api_base: default_api_base().into(),
             auth_mode: "account".into(),
             account_id: "admin".into(),
             license_key: String::new(),
@@ -1828,13 +2052,13 @@ mod tests {
         CloudSyncState {
             machine_hwid: "CH-HWID-TEST".into(),
             machine_name: "TEST-PC".into(),
-            api_base: DEFAULT_API_BASE.into(),
+            api_base: default_api_base().into(),
             gate_tab: GateAuthTab::Account,
             account_id_input: "tester".into(),
             password_input: String::new(),
             key_input: String::new(),
             cached: Some(CachedLicense {
-                api_base: DEFAULT_API_BASE.into(),
+                api_base: default_api_base().into(),
                 auth_mode: "account".into(),
                 account_id: "tester".into(),
                 license_key: String::new(),

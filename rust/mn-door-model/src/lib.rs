@@ -1,7 +1,10 @@
-//! Shared domain model, embedded 134-template library, Public SSOT storage,
-//! and parametric formula application for `MN_Door`.
+//! Shared domain model, embedded 17-template Chin Huei Hinoki catalog library,
+//! Public SSOT storage, and parametric formula application for `MN_Door`.
 
 #![forbid(unsafe_code)]
+
+pub mod catalog_code;
+pub use catalog_code::*;
 
 use mn_formula_rs::port::{
     build_mn_layer_name_str, compute_arc_geometry_typed, eval_formula_map, fmt_job_depth_num,
@@ -418,200 +421,9 @@ pub fn load_bundled_library() -> Result<Vec<DoorTemplate>, String> {
     Ok(parsed.templates)
 }
 
-/// Three built-in fallback templates matching `dialog.rb#default_templates`.
+/// Built-in 17 templates sourced directly from `door_library.json` (Catalogue Option 02).
 pub fn default_templates() -> Vec<DoorTemplate> {
-    let mut jobs1 = default_jobs();
-    if let Some(j) = jobs1.get_mut("pocket") {
-        j.depth = Some(6.0);
-    }
-
-    let mut jobs2 = default_jobs();
-    if let Some(j) = jobs2.get_mut("center") {
-        j.depth = Some(3.5);
-    }
-
-    let mut jobs3 = default_jobs();
-    if let Some(j) = jobs3.get_mut("pocket") {
-        j.layer = "ABF_POCKET_Z6_HEM_KINH".into();
-        j.depth = Some(6.0);
-    }
-
-    vec![
-        DoorTemplate {
-            id: "tpl_comp_phang".into(),
-            name: "Cánh Composite Phẳng (Khung 100)".into(),
-            source: None,
-            updated_at: Some("2026-11-18".into()),
-            params: DoorParams {
-                door_type: "composite_phang".into(),
-                note: "Cửa gỗ nhựa Composite khung bao 100, nẹp chỉ 60, khuôn 42".into(),
-                ..Default::default()
-            },
-            variables: vec![
-                DoorVariable {
-                    symbol: "cv".into(),
-                    name: "Trái-Phải & Trên-Dưới".into(),
-                    value: 120.0,
-                },
-                DoorVariable {
-                    symbol: "kh_k".into(),
-                    name: "Khoét khóa".into(),
-                    value: 950.0,
-                },
-            ],
-            jobs: jobs1,
-            shapes: vec![
-                Shape {
-                    id: "c1_1".into(),
-                    shape_type: "line".into(),
-                    x1: Some(120.0),
-                    y1: Some(120.0),
-                    x2: Some(120.0),
-                    y2: Some(2030.0),
-                    job: Some("center".into()),
-                    formula: Some("x1=cv; y1=cv; x2=cv; y2=h-cv".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c1_2".into(),
-                    shape_type: "line".into(),
-                    x1: Some(786.0),
-                    y1: Some(120.0),
-                    x2: Some(786.0),
-                    y2: Some(2030.0),
-                    job: Some("center".into()),
-                    formula: Some("x1=w-cv; y1=cv; x2=w-cv; y2=h-cv".into()),
-                    ..Default::default()
-                },
-            ],
-            guides: vec![],
-            extra: Map::new(),
-        },
-        DoorTemplate {
-            id: "tpl_comp_soi_2o".into(),
-            name: "Cánh Composite Soi Chỉ 2 Ô".into(),
-            source: None,
-            updated_at: Some("2026-11-18".into()),
-            params: DoorParams {
-                door_type: "composite_soi_chi".into(),
-                note: "Cửa Composite soi chỉ CNC 2 ô đối xứng".into(),
-                ..Default::default()
-            },
-            variables: vec![
-                DoorVariable {
-                    symbol: "cv".into(),
-                    name: "Trái-Phải & Trên-Dưới".into(),
-                    value: 110.0,
-                },
-                DoorVariable {
-                    symbol: "k_giua".into(),
-                    name: "Khoảng cách".into(),
-                    value: 140.0,
-                },
-            ],
-            jobs: jobs2,
-            shapes: vec![
-                Shape {
-                    id: "c2_1".into(),
-                    shape_type: "rect".into(),
-                    x: Some(110.0),
-                    y: Some(110.0),
-                    w: Some(686.0),
-                    h: Some(895.0),
-                    job: Some("center".into()),
-                    formula: Some("x=cv; y=cv; w=w-2*cv; h=(h-2*cv-k_giua)/2".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c2_2".into(),
-                    shape_type: "rect".into(),
-                    x: Some(110.0),
-                    y: Some(1145.0),
-                    w: Some(686.0),
-                    h: Some(895.0),
-                    job: Some("center".into()),
-                    formula: Some(
-                        "x=cv; y=h-cv-(h-2*cv-k_giua)/2; w=w-2*cv; h=(h-2*cv-k_giua)/2".into(),
-                    ),
-                    ..Default::default()
-                },
-            ],
-            guides: vec![],
-            extra: Map::new(),
-        },
-        DoorTemplate {
-            id: "tpl_comp_okinh".into(),
-            name: "Cánh Composite Ô Kính Vòm".into(),
-            source: None,
-            updated_at: Some("2026-11-18".into()),
-            params: DoorParams {
-                door_type: "composite_okinh".into(),
-                note: "Cửa Composite khoét ô kính vòm + chạy chỉ chân".into(),
-                ..Default::default()
-            },
-            variables: vec![DoorVariable {
-                symbol: "cv".into(),
-                name: "Cách viền kính".into(),
-                value: 160.0,
-            }],
-            jobs: jobs3,
-            shapes: vec![
-                Shape {
-                    id: "c3_1".into(),
-                    shape_type: "line".into(),
-                    x1: Some(160.0),
-                    y1: Some(750.0),
-                    x2: Some(746.0),
-                    y2: Some(750.0),
-                    job: Some("inside".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c3_2".into(),
-                    shape_type: "line".into(),
-                    x1: Some(160.0),
-                    y1: Some(750.0),
-                    x2: Some(160.0),
-                    y2: Some(1700.0),
-                    job: Some("inside".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c3_3".into(),
-                    shape_type: "line".into(),
-                    x1: Some(746.0),
-                    y1: Some(750.0),
-                    x2: Some(746.0),
-                    y2: Some(1700.0),
-                    job: Some("inside".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c3_4".into(),
-                    shape_type: "arc".into(),
-                    x1: Some(160.0),
-                    y1: Some(1700.0),
-                    x2: Some(746.0),
-                    y2: Some(1700.0),
-                    bulge: Some(260.0),
-                    job: Some("inside".into()),
-                    ..Default::default()
-                },
-                Shape {
-                    id: "c3_5".into(),
-                    shape_type: "rect".into(),
-                    x: Some(160.0),
-                    y: Some(160.0),
-                    w: Some(586.0),
-                    h: Some(430.0),
-                    job: Some("pocket".into()),
-                    ..Default::default()
-                },
-            ],
-            guides: vec![],
-            extra: Map::new(),
-        },
-    ]
+    load_bundled_library().unwrap_or_default()
 }
 
 pub fn public_settings_dir() -> PathBuf {
@@ -896,9 +708,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_134_templates_parse_and_eval_formulas() {
-        let mut tpls = load_bundled_library().expect("bundled 134 templates load");
-        assert_eq!(tpls.len(), 134);
+    fn bundled_17_templates_parse_and_eval_formulas() {
+        let mut tpls = load_bundled_library().expect("bundled 17 templates load");
+        assert_eq!(tpls.len(), 17);
         for tpl in &mut tpls {
             apply_formulas_to_template(tpl);
         }

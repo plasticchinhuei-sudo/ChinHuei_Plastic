@@ -627,7 +627,9 @@ pub fn door_item_to_parts_for_board(
 }
 
 pub fn build_nesting_job(items: &[DoorQueueItem], cfg: &NestingRunConfig) -> JobInput {
-    let mut grouped: BTreeMap<(String, i64), (String, f64, Vec<PartInput>)> = BTreeMap::new();
+    type GroupKey = (String, i64, i64, i64);
+    type GroupVal = (String, f64, f64, f64, Vec<PartInput>);
+    let mut grouped: BTreeMap<GroupKey, GroupVal> = BTreeMap::new();
     let rot_div = cfg.rotation_divisions.clamp(1, 4);
     let bw = cfg.board_width.max(100.0);
     let bh = cfg.board_height.max(100.0);
@@ -638,18 +640,33 @@ pub fn build_nesting_job(items: &[DoorQueueItem], cfg: &NestingRunConfig) -> Job
     for item in items {
         let t_key = (item.thickness.max(1.0) * 10.0).round() as i64;
         let mat_name = item.material.trim().to_string();
-        let entry = grouped.entry((mat_name.clone(), t_key)).or_insert_with(|| {
-            (mat_name, item.thickness.max(1.0), Vec::new())
-        });
-        entry
-            .2
-            .extend(door_item_to_parts_for_board(item, rot_div, usable_w, usable_h));
+        if cfg.nest_by_wing_size {
+            let wing_w = item.template.params.width.max(10.0);
+            let wing_h = item.template.params.height.max(10.0);
+            let w_key = (wing_w * 100.0).round() as i64;
+            let h_key = (wing_h * 100.0).round() as i64;
+            let entry = grouped
+                .entry((mat_name.clone(), t_key, w_key, h_key))
+                .or_insert_with(|| (mat_name, item.thickness.max(1.0), wing_w, wing_h, Vec::new()));
+            entry.2 = entry.2.max(wing_w);
+            entry.3 = entry.3.max(wing_h);
+            entry
+                .4
+                .extend(door_item_to_parts_for_board(item, 1, wing_w, wing_h));
+        } else {
+            let entry = grouped
+                .entry((mat_name.clone(), t_key, 0, 0))
+                .or_insert_with(|| (mat_name, item.thickness.max(1.0), bw, bh, Vec::new()));
+            entry
+                .4
+                .extend(door_item_to_parts_for_board(item, rot_div, usable_w, usable_h));
+        }
     }
 
-    let cfg_input = ConfigurationInput {
-        board_width: Some(cfg.board_width.max(100.0)),
-        board_height: Some(cfg.board_height.max(100.0)),
-        edge_margin: Some(cfg.edge_margin.max(0.0)),
+    let base_cfg_input = ConfigurationInput {
+        board_width: Some(bw),
+        board_height: Some(bh),
+        edge_margin: Some(margin),
         cut_gap: Some(cfg.cut_gap.max(0.0)),
         part_spacing: Some(cfg.part_spacing.max(0.0)),
         rotation_divisions: Some(rot_div),
@@ -668,20 +685,47 @@ pub fn build_nesting_job(items: &[DoorQueueItem], cfg: &NestingRunConfig) -> Job
     let materials = grouped
         .into_iter()
         .enumerate()
-        .map(|(g_idx, ((mat, t10), (_, thickness, parts)))| {
-            let count = parts.len();
-            MaterialStateInput {
-                key: Some(format!("{mat}_{t10}")),
-                material: Some(mat),
-                thickness: Some(thickness),
-                group_index: Some(g_idx),
-                configuration: Some(cfg_input.clone()),
-                original_part_count: Some(count),
-                parts,
-                learning_key: None,
-                optimization_seed: Some(1337),
-            }
-        })
+        .map(
+            |(g_idx, ((mat, t10, w_key, h_key), (_, thickness, group_bw, group_bh, parts)))| {
+                let count = parts.len();
+                let (key, configuration) = if cfg.nest_by_wing_size {
+                    (
+                        format!("{mat}_{t10}_{w_key}x{h_key}"),
+                        ConfigurationInput {
+                            board_width: Some(group_bw),
+                            board_height: Some(group_bh),
+                            edge_margin: Some(0.0),
+                            cut_gap: Some(0.0),
+                            part_spacing: Some(0.0),
+                            rotation_divisions: Some(1),
+                            rotate_step: None,
+                            compact_directions: Some(vec!["left".into(), "bottom".into()]),
+                            target_sheet_utilization: None,
+                            sheet_in_sheet: Some(false),
+                            selective_repack: Some(true),
+                            optimization_seed: Some(1337),
+                            small_part_threshold: Some(0.0),
+                            small_part_clearance: Some(0.0),
+                            small_part_edge_zone: Some(0.0),
+                            merge_cut_paths: Some(false),
+                        },
+                    )
+                } else {
+                    (format!("{mat}_{t10}"), base_cfg_input.clone())
+                };
+                MaterialStateInput {
+                    key: Some(key),
+                    material: Some(mat),
+                    thickness: Some(thickness),
+                    group_index: Some(g_idx),
+                    configuration: Some(configuration),
+                    original_part_count: Some(count),
+                    parts,
+                    learning_key: None,
+                    optimization_seed: Some(1337),
+                }
+            },
+        )
         .collect();
 
     JobInput {

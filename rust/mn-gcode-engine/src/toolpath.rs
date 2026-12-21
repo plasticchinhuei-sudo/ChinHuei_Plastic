@@ -5,6 +5,7 @@
 use crate::settings::{CncProfile, CncTool};
 use crate::stt_order::{OrderedPlacement, assign_sheet_stt_orders};
 use mn_nesting_engine::types::{LayoutOutput, PlacementOutput, SheetOutput};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_BOTTOM_OVERCUT_MM: f64 = 0.5;
@@ -12,26 +13,40 @@ pub const OUTER_CUT_LAYER_KEY: &str = "MN_OuterCut";
 pub const MARK_SQUARE_LAYER_KEY: &str = "MN_Smarksquare";
 pub const MARK_SQUARE_INSET_MM: f64 = 3.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayerJobOverride {
+    #[serde(default)]
     pub layer_name: String,
     pub kind: OpKind,
+    #[serde(default)]
     pub tool_number: String,
+    #[serde(default)]
     pub depth_mm: f64,
+    #[serde(default)]
     pub depth_expr: String,
+    #[serde(default)]
     pub through: bool,
+    #[serde(default)]
     pub passes: usize,
+    #[serde(default)]
     pub passes_expr: String,
+    #[serde(default)]
     pub feed_override: f64,
+    #[serde(default)]
     pub priority: usize,
+    #[serde(default)]
     pub priority_first: bool,
+    #[serde(default)]
     pub corner_sweep: bool,
+    #[serde(default)]
     pub pocket_offset: f64,
+    #[serde(default)]
     pub hole_diameter: Option<f64>,
+    #[serde(default)]
     pub skip: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpKind {
     Drill,
     Pocket,
@@ -1386,8 +1401,8 @@ pub fn build_sheet_toolpath_for_side(
     overrides: &[LayerJobOverride],
     side: SheetSide,
 ) -> SheetToolpathPlan {
-    let board_w = layout.board_width.max(100.0);
-    let board_h = layout.board_height.max(100.0);
+    let board_w = layout.board_width.max(10.0);
+    let board_h = layout.board_height.max(10.0);
     let thickness = layout.thickness.max(1.0);
     let z_levels = resolve_z_levels(profile, thickness);
     let (origin_dx, origin_dy) = resolve_origin_offset(profile, board_w, board_h);

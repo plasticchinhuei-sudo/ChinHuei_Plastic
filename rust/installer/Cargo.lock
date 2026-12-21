@@ -955,6 +955,7 @@ name = "mn-door-installer"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "flate2",
  "image",
  "mslnk",
  "winreg",

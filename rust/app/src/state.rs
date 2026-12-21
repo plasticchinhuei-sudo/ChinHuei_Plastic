@@ -486,15 +486,10 @@ pub struct StudioState {
 
 impl StudioState {
     pub fn load_initial() -> Self {
-        let bundled = load_bundled_library().unwrap_or_default();
-        let mut base = default_templates();
+        let base = load_bundled_library().unwrap_or_else(|_| default_templates());
         let mut bundled_ids = HashSet::new();
         for b in &base {
             bundled_ids.insert(b.id.clone());
-        }
-        for t in bundled {
-            bundled_ids.insert(t.id.clone());
-            base.push(t);
         }
 
         let user_path = templates_file_path();
@@ -503,6 +498,14 @@ impl StudioState {
         let mut combined = Vec::new();
         let mut seen = HashSet::new();
         for ut in user_list {
+            let is_legacy_bundled = matches!(
+                ut.id.as_str(),
+                "tpl_comp_phang" | "tpl_comp_soi_2o" | "tpl_comp_okinh"
+            ) || (ut.id.starts_with("lib_")
+                && ut.name.starts_with("ThuVienCanh-"));
+            if is_legacy_bundled {
+                continue;
+            }
             if seen.insert(ut.id.clone()) {
                 if !bundled_ids.contains(&ut.id) {
                     user_ids.insert(ut.id.clone());
@@ -829,6 +832,18 @@ impl StudioState {
             ),
             Err(e) => self.notify(e, true),
         }
+    }
+
+    pub fn save_current_template_silent(&mut self) {
+        self.apply_formulas();
+        if let Some(pos) = self.templates.iter().position(|t| t.id == self.working.id) {
+            self.templates[pos] = self.working.clone();
+        } else {
+            self.user_ids.insert(self.working.id.clone());
+            self.templates.insert(0, self.working.clone());
+        }
+        let path = templates_file_path();
+        let _ = save_templates_atomic(&path, &self.templates);
     }
 
     pub fn delete_template(&mut self, id: &str) {

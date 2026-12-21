@@ -288,7 +288,7 @@ ${renderPinnedTopNav('qr')}
         <div style="font-size:13.5px;font-weight:900;color:var(--navy);margin-bottom:8px;">QUÉT TEM CÁNH CỬA NHỰA</div>
         <button id="heroScanBtn" class="btn btn-primary" type="button" style="min-height:52px;font-size:15px;">📷 BẤM QUÉT MÃ QR CÁNH CỬA</button>
         <div style="display:grid;grid-template-columns:1fr auto;gap:6px;margin-top:9px;">
-          <input id="manualTokenInput" placeholder="Hoặc nhập mã đơn / cánh (vd: CH-...|D01-01/03)..." style="font-size:13px;padding:8px 9px;" />
+          <input id="manualTokenInput" placeholder="Nhập mã đơn, cánh hoặc mã SP (vd: W1-100-7502200-W06)..." style="font-size:13px;padding:8px 9px;" />
           <button id="lookupBtn" class="btn btn-sm" type="button" style="height:37px;">Tìm</button>
         </div>
         <button id="emptyPhotoBtn" class="btn btn-sm" type="button" style="margin-top:8px;width:100%;">📸 Chọn Ảnh Tem QR Có Sẵn</button>
@@ -978,7 +978,8 @@ ${renderPinnedTopNav('qr')}
           '</div>' +
           '<div class="wing-title">' + esc(u.unit_code) + ' · ' + esc(u.door_code) + '</div>' +
           '<div class="wing-meta">' +
-            Math.round(u.leaf_w) + '×' + Math.round(u.leaf_h) + 'mm · Màu: <strong>' + esc(u.color_code || '—') + '</strong>' +
+            Math.round(u.leaf_w) + '×' + Math.round(u.leaf_h) + 'mm · Ô chờ: ' + (u.opening_w > 0 ? (Math.round(u.opening_w) + '×' + Math.round(u.opening_h)) : '—') +
+            ' · ' + esc(u.frame_type || '—') + ' · Màu: <strong>' + esc(u.color_code || '—') + '</strong>' +
             ' · Mở: ' + esc(u.open_dir || '—') + ' · Khóa: ' + esc(u.lock_type || '—') +
             ' · KH: ' + esc(o.customer_name || '') +
           '</div>' +

@@ -6,6 +6,9 @@ mod cloud_sync;
 mod fonts;
 mod job_modal;
 mod nesting_gcode_tab;
+mod obf_secrets {
+    include!(concat!(env!("OUT_DIR"), "/obf_secrets.rs"));
+}
 mod order_process_bar;
 #[cfg(feature = "mn-sql")]
 mod order_workflow_tab;
@@ -42,7 +45,7 @@ use crate::production_order_gate::{
     draw_production_order_header_bar,
 };
 use crate::section_canvas::draw_composite_section_panel;
-use crate::settings_tab::{SettingsTabState, draw_settings_tab_with_workflow};
+use crate::settings_tab::{SettingsTabState, build_settings_file, draw_settings_tab_with_workflow};
 use crate::state::{AppTab, StudioState};
 use crate::top_tabs::draw_top_tab_bar;
 use crate::ui_layout::{
@@ -57,9 +60,10 @@ use mn_builder_export::{
 use mn_converter::{import_dxf_text_to_templates, parametrize_template};
 use mn_door_model::{apply_formulas_to_template, default_templates, load_bundled_library};
 use mn_formula_rs::port::eval_formula_map;
-use mn_gcode_engine::load_mn_door_settings;
+use mn_gcode_engine::{load_mn_door_settings, save_mn_door_settings_atomic};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/chinhuei_logo.png");
 
@@ -86,6 +90,13 @@ struct MnDoorApp {
     #[cfg(feature = "mn-sql")]
     workflow: OrderWorkflowState,
     ui_layout: UiLayoutManager,
+    last_saved_settings_json: String,
+    settings_save_deadline: Option<Instant>,
+    last_settings_probe: Instant,
+    last_template_id: String,
+    last_saved_working_json: String,
+    template_save_deadline: Option<Instant>,
+    last_template_probe: Instant,
 }
 
 impl MnDoorApp {
@@ -102,10 +113,18 @@ impl MnDoorApp {
             initial_layout.orders_left_width,
             initial_layout.orders_left_collapsed,
         );
+        let state = StudioState::load_initial();
+        let settings = SettingsTabState::new(loaded_settings.label_settings, note);
+        let last_saved_settings_json =
+            serde_json::to_string_pretty(&build_settings_file(&nesting, &settings))
+                .unwrap_or_default();
+        let last_template_id = state.working.id.clone();
+        let last_saved_working_json = serde_json::to_string(&state.working).unwrap_or_default();
+        let now = Instant::now();
         Self {
-            state: StudioState::load_initial(),
+            state,
             nesting,
-            settings: SettingsTabState::new(loaded_settings.label_settings, note),
+            settings,
             logo_tex,
             cloud,
             orders,
@@ -115,6 +134,97 @@ impl MnDoorApp {
             #[cfg(feature = "mn-sql")]
             workflow: OrderWorkflowState::load_initial(),
             ui_layout: UiLayoutManager::new(initial_layout),
+            last_saved_settings_json,
+            settings_save_deadline: None,
+            last_settings_probe: now,
+            last_template_id,
+            last_saved_working_json,
+            template_save_deadline: None,
+            last_template_probe: now,
+        }
+    }
+
+    fn flush_settings_persistence(&mut self, force_now: bool) {
+        let should_probe = force_now
+            || self.nesting.settings_dirty
+            || self.settings.settings_dirty
+            || self.last_settings_probe.elapsed() >= Duration::from_millis(800);
+        if should_probe {
+            self.last_settings_probe = Instant::now();
+            let file = build_settings_file(&self.nesting, &self.settings);
+            let json = serde_json::to_string_pretty(&file).unwrap_or_default();
+            if json != self.last_saved_settings_json {
+                if force_now {
+                    if save_mn_door_settings_atomic(&file).is_ok() {
+                        self.last_saved_settings_json = json;
+                        self.settings_save_deadline = None;
+                        self.nesting.settings_dirty = false;
+                        self.settings.settings_dirty = false;
+                    }
+                    return;
+                }
+                self.settings_save_deadline
+                    .get_or_insert_with(|| Instant::now() + Duration::from_millis(450));
+                self.nesting.settings_dirty = false;
+                self.settings.settings_dirty = false;
+            } else {
+                self.settings_save_deadline = None;
+                self.nesting.settings_dirty = false;
+                self.settings.settings_dirty = false;
+            }
+        }
+        if !force_now && self.settings_save_deadline.is_some_and(|dl| Instant::now() >= dl) {
+            let file = build_settings_file(&self.nesting, &self.settings);
+            let json = serde_json::to_string_pretty(&file).unwrap_or_default();
+            if save_mn_door_settings_atomic(&file).is_ok() {
+                self.last_saved_settings_json = json;
+                self.settings_save_deadline = None;
+                self.nesting.settings_dirty = false;
+                self.settings.settings_dirty = false;
+            }
+        }
+    }
+
+    fn flush_working_template_persistence(&mut self, force_now: bool) {
+        if self.prod_gate.is_order_workspace() {
+            self.last_template_id = self.state.working.id.clone();
+            self.last_saved_working_json =
+                serde_json::to_string(&self.state.working).unwrap_or_default();
+            self.template_save_deadline = None;
+            if force_now {
+                self.prod_gate.store.save();
+            }
+            return;
+        }
+        if self.state.working.id != self.last_template_id {
+            self.last_template_id = self.state.working.id.clone();
+            self.last_saved_working_json =
+                serde_json::to_string(&self.state.working).unwrap_or_default();
+            self.template_save_deadline = None;
+            return;
+        }
+        if force_now || self.last_template_probe.elapsed() >= Duration::from_millis(900) {
+            self.last_template_probe = Instant::now();
+            let cur_json = serde_json::to_string(&self.state.working).unwrap_or_default();
+            if cur_json != self.last_saved_working_json {
+                if force_now {
+                    self.state.save_current_template_silent();
+                    self.last_saved_working_json =
+                        serde_json::to_string(&self.state.working).unwrap_or_default();
+                    self.template_save_deadline = None;
+                    return;
+                }
+                self.template_save_deadline
+                    .get_or_insert_with(|| Instant::now() + Duration::from_millis(600));
+            } else {
+                self.template_save_deadline = None;
+            }
+        }
+        if !force_now && self.template_save_deadline.is_some_and(|dl| Instant::now() >= dl) {
+            self.state.save_current_template_silent();
+            self.last_saved_working_json =
+                serde_json::to_string(&self.state.working).unwrap_or_default();
+            self.template_save_deadline = None;
         }
     }
 }
@@ -125,6 +235,8 @@ impl eframe::App for MnDoorApp {
         self.ui_layout.sync_viewport(&ctx);
         self.cloud.poll(&ctx);
         if self.cloud.pending_restart {
+            self.flush_settings_persistence(true);
+            self.flush_working_template_persistence(true);
             self.ui_layout.flush_if_dirty();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -494,10 +606,14 @@ impl eframe::App for MnDoorApp {
                 });
         }
 
+        self.flush_settings_persistence(false);
+        self.flush_working_template_persistence(false);
         self.ui_layout.flush_if_ready(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_settings_persistence(true);
+        self.flush_working_template_persistence(true);
         self.ui_layout.flush_if_dirty();
     }
 }
@@ -620,9 +736,9 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
 
 fn run_self_check() -> Result<String, String> {
     let bundled = load_bundled_library()?;
-    if bundled.len() != 134 {
+    if bundled.len() != 17 {
         return Err(format!(
-            "Expected 134 bundled templates, got {}",
+            "Expected 17 bundled templates, got {}",
             bundled.len()
         ));
     }
@@ -637,8 +753,8 @@ fn run_self_check() -> Result<String, String> {
 
     let mut tpl = default_templates()
         .into_iter()
-        .nth(2)
-        .ok_or_else(|| "Missing built-in template".to_string())?;
+        .find(|t| t.id == "tpl_v2")
+        .ok_or_else(|| "Missing built-in template tpl_v2".to_string())?;
     parametrize_template(&mut tpl);
     apply_formulas_to_template(&mut tpl);
 

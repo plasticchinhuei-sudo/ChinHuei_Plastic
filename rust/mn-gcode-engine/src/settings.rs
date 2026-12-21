@@ -4,10 +4,11 @@
 #![forbid(unsafe_code)]
 
 use crate::label_settings::{LabelSettingsStore, load_public_mn_gcode_labels};
+use crate::toolpath::LayerJobOverride;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn value_to_f64(val: &Value) -> Option<f64> {
     match val {
@@ -457,6 +458,8 @@ pub struct CncProfile {
     pub gcode_coordinate_origin: String,
     #[serde(default, deserialize_with = "de_bool_false")]
     pub skip_outer_cut: bool,
+    #[serde(default = "default_true", deserialize_with = "de_bool_true")]
+    pub nest_by_wing_size: bool,
     #[serde(default, deserialize_with = "de_f64_0")]
     pub outer_cut_extra_depth: f64,
     #[serde(default = "default_5000", deserialize_with = "de_f64_5000")]
@@ -525,6 +528,8 @@ pub struct CncProfile {
     pub label_settings: Option<LabelSettingsStore>,
     #[serde(default)]
     pub tools: Vec<CncTool>,
+    #[serde(default)]
+    pub saved_layer_jobs: Vec<LayerJobOverride>,
 }
 
 impl CncProfile {
@@ -544,6 +549,7 @@ impl CncProfile {
             merge_cut_paths: true,
             gcode_coordinate_origin: "1".into(),
             skip_outer_cut: false,
+            nest_by_wing_size: false,
             outer_cut_extra_depth: 0.0,
             last_edge_feed: 5000.0,
             arc_feed: 800.0,
@@ -636,6 +642,7 @@ impl CncProfile {
                     v_passes_expr: "1".into(),
                 },
             ],
+            saved_layer_jobs: Vec::new(),
         }
     }
 
@@ -675,7 +682,7 @@ impl CncProfile {
         fallback: &LabelSettingsStore,
     ) -> &mut LabelSettingsStore {
         let store = self.label_settings.get_or_insert_with(|| fallback.clone());
-        store.ensure_non_empty();
+        store.ensure_square_qr_presets();
         store
     }
 }
@@ -694,6 +701,8 @@ pub struct NestingRunConfig {
     pub small_part_edge_zone: f64,
     pub merge_cut_paths: bool,
     pub optimization_attempts: usize,
+    #[serde(default)]
+    pub nest_by_wing_size: bool,
 }
 
 impl NestingRunConfig {
@@ -713,6 +722,7 @@ impl NestingRunConfig {
             small_part_edge_zone: 60.0,
             merge_cut_paths: profile.merge_cut_paths,
             optimization_attempts: 4,
+            nest_by_wing_size: profile.nest_by_wing_size,
         }
     }
 }
@@ -840,15 +850,16 @@ pub fn import_from_public_mn_gcode() -> (MnDoorSettingsFile, usize, String) {
 
     let (mut label_settings, lbl_note) = match load_public_mn_gcode_labels() {
         Some(mut store) => {
-            let cnt = store.templates.len();
             store.ensure_square_qr_presets();
+            let cnt = store.templates.len();
             (store, format!("+ {cnt} mẫu tem"))
         }
-        None => (LabelSettingsStore::default_presets(), "+ mẫu tem mặc định".into()),
+        None => (LabelSettingsStore::default_presets(), "+ 2 mẫu tem mặc định".into()),
     };
     label_settings.ensure_square_qr_presets();
 
     for p in &mut gcode_res.profiles {
+        p.nest_by_wing_size = true;
         p.ensure_label_settings(&label_settings).ensure_square_qr_presets();
     }
 
@@ -862,37 +873,44 @@ pub fn import_from_public_mn_gcode() -> (MnDoorSettingsFile, usize, String) {
     (file, active_idx, note)
 }
 
+pub fn load_mn_door_settings_from(path: &Path) -> Option<(MnDoorSettingsFile, usize)> {
+    let raw = fs::read_to_string(path).ok()?;
+    let clean = raw.trim_start_matches('\u{feff}');
+    let mut parsed = serde_json::from_str::<MnDoorSettingsFile>(clean).ok()?;
+    if parsed.cnc_profiles.is_empty() {
+        return None;
+    }
+    parsed.label_settings.ensure_square_qr_presets();
+    for p in &mut parsed.cnc_profiles {
+        p.ensure_label_settings(&parsed.label_settings)
+            .ensure_square_qr_presets();
+    }
+    let active_idx = parsed
+        .cnc_profiles
+        .iter()
+        .position(|p| p.id == parsed.active_profile_id)
+        .unwrap_or(0);
+    Some((parsed, active_idx))
+}
+
 pub fn load_mn_door_settings() -> (MnDoorSettingsFile, usize, String) {
     let path = mn_door_settings_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        let clean = raw.trim_start_matches('\u{feff}');
-        if let Ok(mut parsed) = serde_json::from_str::<MnDoorSettingsFile>(clean)
-            && !parsed.cnc_profiles.is_empty()
-        {
-            parsed.label_settings.ensure_square_qr_presets();
-            for p in &mut parsed.cnc_profiles {
-                p.ensure_label_settings(&parsed.label_settings)
-                    .ensure_square_qr_presets();
-            }
-            let active_idx = parsed
-                .cnc_profiles
-                .iter()
-                .position(|p| p.id == parsed.active_profile_id)
-                .unwrap_or(0);
-            let note = format!(
-                "Đã nạp {} máy CNC & {} mẫu tem từ {}",
-                parsed.cnc_profiles.len(),
-                parsed.label_settings.templates.len(),
-                path.display()
-            );
-            return (parsed, active_idx, note);
-        }
+    if let Some((parsed, active_idx)) = load_mn_door_settings_from(&path) {
+        let note = format!(
+            "Đã nạp {} máy CNC & {} mẫu tem từ {}",
+            parsed.cnc_profiles.len(),
+            parsed.label_settings.templates.len(),
+            path.display()
+        );
+        return (parsed, active_idx, note);
     }
     import_from_public_mn_gcode()
 }
 
-pub fn save_mn_door_settings_atomic(data: &MnDoorSettingsFile) -> Result<PathBuf, String> {
-    let path = mn_door_settings_path();
+pub fn save_mn_door_settings_atomic_to(
+    path: &Path,
+    data: &MnDoorSettingsFile,
+) -> Result<PathBuf, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Không thể tạo thư mục {}: {e}", parent.display()))?;
@@ -905,18 +923,23 @@ pub fn save_mn_door_settings_atomic(data: &MnDoorSettingsFile) -> Result<PathBuf
 
     let mut renamed = false;
     for _ in 0..5 {
-        if fs::rename(&tmp, &path).is_ok() {
+        if fs::rename(&tmp, path).is_ok() {
             renamed = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     if !renamed {
-        fs::copy(&tmp, &path)
+        fs::copy(&tmp, path)
             .map_err(|e| format!("Lỗi sao chép tới {}: {e}", path.display()))?;
         let _ = fs::remove_file(&tmp);
     }
-    Ok(path)
+    Ok(path.to_path_buf())
+}
+
+pub fn save_mn_door_settings_atomic(data: &MnDoorSettingsFile) -> Result<PathBuf, String> {
+    let path = mn_door_settings_path();
+    save_mn_door_settings_atomic_to(&path, data)
 }
 
 /// Analyze a sample `.nc` file and populate header/tool-change/footer blocks on `profile`.

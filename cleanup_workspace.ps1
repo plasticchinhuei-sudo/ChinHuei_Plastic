@@ -66,22 +66,28 @@ foreach ($relCache in @('cloudflare\.wrangler')) {
 
 $rustDir = Join-Path $root 'rust'
 $rustTarget = Join-Path $rustDir 'target'
-if (Test-Path $rustTarget) {
-    $targetBytes = Get-DirBytes $rustTarget
-    if ($WhatIfClean) {
-        Write-Output "[WhatIf] cargo clean in $rustDir (approx $(Format-MB $targetBytes) MB)"
-    } else {
-        Push-Location $rustDir
-        try {
-            cargo clean
-            if ($LASTEXITCODE -ne 0) {
-                throw "cargo clean failed with exit code $LASTEXITCODE"
+$instDir = Join-Path $rustDir 'installer'
+$instTarget = Join-Path $instDir 'target'
+foreach ($pair in @(@($rustDir, $rustTarget), @($instDir, $instTarget))) {
+    $curDir = $pair[0]
+    $curTarget = $pair[1]
+    if (Test-Path $curTarget) {
+        $targetBytes = Get-DirBytes $curTarget
+        if ($WhatIfClean) {
+            Write-Output "[WhatIf] cargo clean in $curDir (approx $(Format-MB $targetBytes) MB)"
+        } else {
+            Push-Location $curDir
+            try {
+                cargo clean
+                if ($LASTEXITCODE -ne 0) {
+                    throw "cargo clean failed in $curDir with exit code $LASTEXITCODE"
+                }
+            } finally {
+                Pop-Location
             }
-        } finally {
-            Pop-Location
-        }
-        if (Test-Path $rustTarget) {
-            Remove-Item -Path $rustTarget -Recurse -Force
+            if (Test-Path $curTarget) {
+                Remove-Item -Path $curTarget -Recurse -Force
+            }
         }
     }
 }

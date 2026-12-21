@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 
 #[test]
 fn dxf_round_trip_and_obj_export_with_value_zero() {
-    let mut tpl = default_templates().into_iter().nth(2).expect("okinh tpl");
+    let mut tpl = default_templates()
+        .into_iter()
+        .find(|t| t.id == "tpl_v2")
+        .expect("v2 arch glass tpl");
     let plan = build_door_geometry(&tpl).expect("build ok");
     assert!(plan.stats.frame_built);
     assert!(plan.boxes.iter().any(|b| b.role == "stop_left"));

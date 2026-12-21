@@ -1,5 +1,12 @@
 # Quy Tắc Dự Án ChinHuei_Plastic
 
+## Quy Tắc Tự Động Đồng Bộ App Sau Khi Xong Việc (Bắt buộc)
+Sau mỗi lần hoàn thành sửa mã Rust trong `F:\ChinHuei_Plastic\rust` (kể cả khi người dùng chưa nói `"kết thúc công việc"`):
+
+1. **Cưỡng bức tắt app nếu đang mở:** Chạy `Stop-Process -Name 'ChinHuei_Door_Studio' -Force -ErrorAction SilentlyContinue` trước khi ghi đè file `.exe` (tránh khóa file dù đang chạy bản `dist\` hay bản cài đặt `%LOCALAPPDATA%\Programs\...`).
+2. **Tự động đồng bộ bản release:** Chạy `powershell -ExecutionPolicy Bypass -File "F:\ChinHuei_Plastic\sync_desktop_app.ps1"`.
+3. **Kiểm chứng khớp byte:** Xác nhận `dist\ChinHuei_Door_Studio.exe` và `%LOCALAPPDATA%\Programs\ChinHuei_Door_Studio\ChinHuei_Door_Studio.exe` cùng tồn tại, vừa được cập nhật và khớp kích thước byte 100%.
+
 ## Quy Tắc Kết Thúc Công Việc (Bắt buộc dọn dẹp giữ <= 1 GB)
 Khi người dùng yêu cầu kết thúc công việc (`"kết thúc công việc"`, `"ok xong"`, `"xong tạm thời"`):
 

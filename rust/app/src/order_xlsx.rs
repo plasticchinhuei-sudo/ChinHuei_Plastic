@@ -23,7 +23,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     crc ^ 0xffff_ffff
 }
 
-fn zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16_384);
     let mut central = Vec::with_capacity(1024);
 
@@ -466,7 +466,7 @@ pub fn build_composite_order_xlsx(order: &CloudOrder) -> Vec<u8> {
                 r,
                 14,
                 &format!(
-                    r#"IF(OR(F{r}="",F{r}<=0),"",IF(F{r}<=130,"Khung 100",IF(F{r}<=172,"Khung 120",IF(F{r}<=260,"Khung 202","Đặt riêng"))))"#
+                    r#"IF(OR(F{r}="",F{r}<=0),"",IF(F{r}<=115,"Khung 100",IF(F{r}<=145,"Khung 122",IF(F{r}<=185,"Khung 160",IF(F{r}<=260,"Khung 202","Đặt riêng")))))"#
                 ),
                 &item.frame_type,
                 25,

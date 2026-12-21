@@ -11,7 +11,7 @@ pub mod toolpath;
 
 pub use label_settings::{
     LabelBoxShape, LabelFieldItem, LabelLine, LabelSettingsStore, LabelTemplateConfig,
-    load_public_mn_gcode_labels,
+    SAMPLE_STICKER_FIELD_KEYS, load_public_mn_gcode_labels,
 };
 pub use part_bridge::{
     DoorQueueItem, UnitQrLabel, build_nesting_job, collect_template_layer_summaries,
@@ -21,8 +21,9 @@ pub use post_processor::{emit_sheet_filename, emit_sheet_gcode, export_sheet_dxf
 pub use settings::{
     CncProfile, CncTool, DrillSlotConfig, DrillingBlockConfig, MnDoorSettingsFile,
     NestingRunConfig, PublicGcodeLoadResult, apply_nc_file_analysis, import_from_public_mn_gcode,
-    load_mn_door_settings, load_public_mn_gcode_profiles, mn_door_settings_path,
-    public_mn_gcode_settings_path, save_mn_door_settings_atomic,
+    load_mn_door_settings, load_mn_door_settings_from, load_public_mn_gcode_profiles,
+    mn_door_settings_path, public_mn_gcode_settings_path, save_mn_door_settings_atomic,
+    save_mn_door_settings_atomic_to,
 };
 pub use stt_order::{OrderedPlacement, assign_sheet_stt_orders};
 pub use toolpath::{
@@ -108,7 +109,9 @@ mod tests {
         let nc = emit_sheet_gcode(&plan, &profile, "TestDoor");
         assert!(nc.contains("G90"));
         assert!(nc.contains("M30"));
-        assert!(nc.contains("(STT 1 |"));
+        assert!(nc.contains("G00 "));
+        assert!(nc.contains("G01 "));
+        assert!(!nc.contains('(') && !nc.contains(')'), "unexpected comment in G-code:\n{nc}");
 
         let dxf = export_sheet_dxf(layout, sheet);
         assert!(dxf.contains("MN_Sheet"));
@@ -170,8 +173,12 @@ mod tests {
         assert_eq!(parsed.cnc_profiles[0].edge_margin, 0.0);
         assert_eq!(parsed.cnc_profiles[0].small_part_threshold, 0.0);
         assert_eq!(parsed.cnc_profiles[0].final_pass, 0.0);
+        assert_eq!(parsed.label_settings.templates.len(), 2);
         assert_eq!(parsed.label_settings.templates[0].border_offset, 0.0);
-        assert_eq!(parsed.label_settings.templates[0].fields.len(), 14);
+        assert_eq!(
+            parsed.label_settings.templates[0].fields.len(),
+            SAMPLE_STICKER_FIELD_KEYS.len()
+        );
 
         let mut p1 = CncProfile::default_composite_cnc();
         let mut p2 = p1.clone();
@@ -199,6 +206,114 @@ mod tests {
                 .border_offset,
             2.5
         );
+    }
+
+    #[test]
+    fn ensure_square_qr_presets_prunes_legacy_templates_and_fields_preserving_zero() {
+        let legacy_60x40 = |id: &str, name: &str| {
+            let mut t = LabelTemplateConfig::preset_80x80();
+            t.id = id.into();
+            t.name = name.into();
+            t.width = 60.0;
+            t.height = 40.0;
+            t.is_default = id == "label_preset_1";
+            t
+        };
+        let mut legacy_80 = LabelTemplateConfig::preset_80x80();
+        legacy_80.id = "legacy_80".into();
+        legacy_80.border_offset = 0.0;
+        legacy_80.fields = vec![
+            LabelFieldItem {
+                key: "sheet_id".into(),
+                label: "ID Tấm".into(),
+                text: "1".into(),
+                size: 12.0,
+                x: 5.0,
+                y: 5.0,
+                rotate: 0.0,
+                visible: true,
+                bold: true,
+                black_box: false,
+                center_in_region: false,
+                only_number: true,
+                show_thickness: false,
+                two_lines: false,
+                wrap_chars: 0,
+                dim_type: "both_edges".into(),
+                hole_offset: 8.0,
+            },
+            LabelFieldItem {
+                key: "company_name".into(),
+                label: "Vật Liệu".into(),
+                text: "MDF".into(),
+                size: 10.0,
+                x: 5.0,
+                y: 10.0,
+                rotate: 0.0,
+                visible: true,
+                bold: false,
+                black_box: false,
+                center_in_region: false,
+                only_number: false,
+                show_thickness: false,
+                two_lines: false,
+                wrap_chars: 0,
+                dim_type: "both_edges".into(),
+                hole_offset: 8.0,
+            },
+        ];
+
+        let mut store = LabelSettingsStore {
+            active_template_id: "label_preset_1".into(),
+            prefix: "CT".into(),
+            start_number: 1,
+            show_size: true,
+            company_name: "CHIN HUEI".into(),
+            project_name: "Test".into(),
+            templates: vec![
+                legacy_60x40("label_preset_1", "Mẫu 1"),
+                legacy_60x40("label_preset_2", "Mẫu 2"),
+                legacy_60x40("label_preset_3", "Mẫu 3"),
+                legacy_80,
+            ],
+        };
+
+        store.ensure_square_qr_presets();
+        assert_eq!(store.templates.len(), 2);
+        assert_eq!(store.active_template_id, "label_preset_80x80");
+        assert_eq!(store.templates[0].width, 80.0);
+        assert_eq!(store.templates[0].height, 80.0);
+        assert_eq!(store.templates[1].width, 100.0);
+        assert_eq!(store.templates[1].height, 100.0);
+        assert_eq!(store.templates[0].border_offset, 0.0);
+        assert!(!store.templates[0].show_sheet_mini);
+        assert!(!store.templates[0].show_part_mini);
+        assert!(!store.templates[0].show_edge_banding);
+        assert!(!store.templates[0].create_sub_label);
+
+        let keys: Vec<&str> = store.templates[0]
+            .fields
+            .iter()
+            .map(|f| f.key.as_str())
+            .collect();
+        assert_eq!(keys, SAMPLE_STICKER_FIELD_KEYS.to_vec());
+
+        // Customizations to canonical fields survive subsequent ensure calls.
+        let t0 = &mut store.templates[0];
+        t0.field_mut("lock_type").expect("lock_type").visible = false;
+        t0.field_mut("door_code").expect("door_code").text = "W1-100-9002200".into();
+        store.ensure_square_qr_presets();
+        assert!(
+            !store.templates[0]
+                .field("lock_type")
+                .expect("lock_type")
+                .visible
+        );
+        assert_eq!(
+            store.templates[0].field("door_code").expect("door_code").text,
+            "W1-100-9002200"
+        );
+        assert_eq!(store.templates[0].border_offset, 0.0);
     }
 
     #[test]
@@ -503,15 +618,26 @@ mod tests {
         assert!(bot_nc.contains("HDR_BOTTOM"));
         assert!(bot_nc.contains("FTR_BOTTOM"));
         assert!(bot_nc.contains("BOTTOM"));
+        assert!(!bot_nc.contains("MN_Door CNC G-code"));
+        assert!(!bot_nc.contains("(STT "));
+        assert!(!bot_nc.contains(MARK_SQUARE_LAYER_KEY));
+        let msq_x = format!(
+            "X{:.3}",
+            bot_plan.operations[0].moves[0].pos3()[0] + bot_plan.origin_dx
+        );
+        let first_int_x = format!(
+            "X{:.3}",
+            bot_plan.operations[1].moves[0].pos3()[0] + bot_plan.origin_dx
+        );
         let msq_pos = bot_nc
-            .find(MARK_SQUARE_LAYER_KEY)
-            .expect("MN_Smarksquare emitted in BOTTOM nc");
-        let stt1_pos = bot_nc
-            .find("(STT 1 |")
-            .expect("first door op emitted in BOTTOM nc");
+            .find(&msq_x)
+            .expect("MarkSquare start X emitted in BOTTOM nc");
+        let int_pos = bot_nc
+            .find(&first_int_x)
+            .expect("first internal op start X emitted in BOTTOM nc");
         assert!(
-            msq_pos < stt1_pos,
-            "MN_Smarksquare must precede internal STT 1 op in BOTTOM nc"
+            msq_pos < int_pos,
+            "MarkSquare ({msq_x}) must precede internal op ({first_int_x}) in BOTTOM nc"
         );
     }
 
@@ -700,9 +826,9 @@ mod tests {
     }
 
     #[test]
-    fn audit_all_134_bundled_templates_zero_stray_chords_coverage_layers_and_sides() {
-        let mut tpls = mn_door_model::load_bundled_library().expect("load 134 bundled templates");
-        assert_eq!(tpls.len(), 134);
+    fn audit_all_17_bundled_templates_zero_stray_chords_coverage_layers_and_sides() {
+        let mut tpls = mn_door_model::load_bundled_library().expect("load 17 bundled templates");
+        assert_eq!(tpls.len(), 17);
 
         let profile = CncProfile::default_composite_cnc();
         let cfg = NestingRunConfig::from_profile(&profile);
@@ -1110,7 +1236,7 @@ mod tests {
         if !failures.is_empty() {
             let summary = failures.join("\n");
             panic!(
-                "Audit failed across 134 templates with {} issue(s):\n{}",
+                "Audit failed across 17 templates with {} issue(s):\n{}",
                 failures.len(),
                 summary
             );
@@ -1467,5 +1593,268 @@ mod tests {
         let nc_t9 = emit_sheet_gcode(&bot_t9, &profile, "MSQ");
         assert!(nc_t9.contains("X1221.000"), "expected X1221.000 in _BOTTOM.nc:\n{nc_t9}");
         assert!(nc_t9.contains("Y-1.000"), "expected Y-1.000 in _BOTTOM.nc:\n{nc_t9}");
+    }
+
+    #[test]
+    fn wing_size_nesting_anchors_top_and_bottom_to_origin_zero() {
+        let mut tpl: DoorTemplate = default_templates().into_iter().nth(1).expect("builtin door");
+        tpl.params.width = 900.0;
+        tpl.params.height = 2200.0;
+        tpl.params.thickness = 42.0;
+        apply_formulas_to_template(&mut tpl);
+
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+        profile.edge_margin = 5.0;
+        profile.safe_gap = 6.0;
+
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let queue = vec![DoorQueueItem::from_template(
+            "d_wing".into(),
+            &tpl,
+            "Composite".into(),
+            1,
+        )];
+        let job = build_nesting_job(&queue, &cfg);
+        let cancel = AtomicBool::new(false);
+        let res = run_nesting_job(&job, &cancel, |_, _| {});
+        assert!(res.ok);
+        assert_eq!(res.layouts.len(), 1);
+
+        let layout = &res.layouts[0];
+        let sheet = &layout.sheets[0];
+        assert!((layout.board_width - 900.0).abs() < 1e-4);
+        assert!((layout.board_height - 2200.0).abs() < 1e-4);
+        assert!(layout.edge_margin.abs() < 1e-6);
+        assert_eq!(sheet.placements.len(), 1);
+        let pl = &sheet.placements[0];
+        assert!(pl.x.abs() < 1e-4, "expected pl.x == 0, got {}", pl.x);
+        assert!(pl.y.abs() < 1e-4, "expected pl.y == 0, got {}", pl.y);
+        assert!(pl.rotation_degrees.abs() < 1e-6);
+
+        let top_plan = build_sheet_toolpath_for_side(layout, sheet, &profile, &[], SheetSide::Top);
+        let bot_plan =
+            build_sheet_toolpath_for_side(layout, sheet, &profile, &[], SheetSide::Bottom);
+
+        let top_internal: Vec<&ToolpathOperation> = top_plan
+            .operations
+            .iter()
+            .filter(|op| {
+                !matches!(
+                    op.kind,
+                    OpKind::OuterCut | OpKind::OuterCutCw | OpKind::CommonLine
+                )
+            })
+            .collect();
+        let bot_internal: Vec<&ToolpathOperation> = bot_plan
+            .operations
+            .iter()
+            .filter(|op| op.kind != OpKind::MarkSquare)
+            .collect();
+        assert!(!top_internal.is_empty());
+        assert_eq!(top_internal.len(), bot_internal.len());
+        for (to, bo) in top_internal.iter().zip(bot_internal.iter()) {
+            assert_eq!(to.moves.len(), bo.moves.len());
+            for (tm, bm) in to.moves.iter().zip(bo.moves.iter()) {
+                let tp = tm.pos3();
+                let bp = bm.pos3();
+                assert!(tp[0] >= -1e-3 && tp[0] <= 900.0 + 1e-3, "TOP x out of [0,900]: {}", tp[0]);
+                assert!(bp[0] >= -1e-3 && bp[0] <= 900.0 + 1e-3, "BOT x out of [0,900]: {}", bp[0]);
+                assert!(tp[1] >= -1e-3 && tp[1] <= 2200.0 + 1e-3, "TOP y out of [0,2200]: {}", tp[1]);
+                assert!(bp[1] >= -1e-3 && bp[1] <= 2200.0 + 1e-3, "BOT y out of [0,2200]: {}", bp[1]);
+                assert!(((900.0 - tp[0]) - bp[0]).abs() < 1e-4);
+                assert!((tp[1] - bp[1]).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn wing_size_nesting_splits_mixed_sizes_and_skip_outer_disables_both() {
+        let mut tpl_a: DoorTemplate = default_templates().into_iter().nth(1).expect("builtin door");
+        tpl_a.params.width = 900.0;
+        tpl_a.params.height = 2200.0;
+        tpl_a.params.thickness = 42.0;
+        apply_formulas_to_template(&mut tpl_a);
+
+        let mut tpl_b = tpl_a.clone();
+        tpl_b.id = "wing_800".into();
+        tpl_b.params.width = 800.0;
+        tpl_b.params.height = 2100.0;
+        apply_formulas_to_template(&mut tpl_b);
+
+        let mut profile = CncProfile::default_composite_cnc();
+        profile.nest_by_wing_size = true;
+        profile.skip_outer_cut = true;
+
+        let cfg = NestingRunConfig::from_profile(&profile);
+        let queue = vec![
+            DoorQueueItem::from_template("d_900".into(), &tpl_a, "Composite".into(), 1),
+            DoorQueueItem::from_template("d_800".into(), &tpl_b, "Composite".into(), 1),
+        ];
+        let job = build_nesting_job(&queue, &cfg);
+        let cancel = AtomicBool::new(false);
+        let res = run_nesting_job(&job, &cancel, |_, _| {});
+        assert!(res.ok);
+        assert_eq!(res.layouts.len(), 2);
+
+        let mut sizes: Vec<(i64, i64)> = res
+            .layouts
+            .iter()
+            .map(|l| (l.board_width.round() as i64, l.board_height.round() as i64))
+            .collect();
+        sizes.sort();
+        assert_eq!(sizes, vec![(800, 2100), (900, 2200)]);
+
+        let mut fnames = std::collections::HashSet::new();
+        for layout in &res.layouts {
+            let sheet = &layout.sheets[0];
+            assert!(sheet.placements[0].x.abs() < 1e-4);
+            assert!(sheet.placements[0].y.abs() < 1e-4);
+
+            let top = build_sheet_toolpath_for_side(layout, sheet, &profile, &[], SheetSide::Top);
+            let bot =
+                build_sheet_toolpath_for_side(layout, sheet, &profile, &[], SheetSide::Bottom);
+
+            assert!(!top.operations.is_empty());
+            assert!(!bot.operations.is_empty());
+            assert!(!top.operations.iter().any(|op| {
+                matches!(
+                    op.kind,
+                    OpKind::OuterCut | OpKind::OuterCutCw | OpKind::CommonLine
+                )
+            }));
+            assert!(!bot.operations.iter().any(|op| op.kind == OpKind::MarkSquare));
+
+            assert!(fnames.insert(emit_sheet_filename(&top, &profile)));
+            assert!(fnames.insert(emit_sheet_filename(&bot, &profile)));
+        }
+        assert_eq!(fnames.len(), 4);
+        assert!(fnames.iter().any(|f| f.contains("_800x2100.nc")));
+        assert!(fnames.iter().any(|f| f.contains("_800x2100_BOTTOM.nc")));
+        assert!(fnames.iter().any(|f| f.contains("_900x2200.nc")));
+        assert!(fnames.iter().any(|f| f.contains("_900x2200_BOTTOM.nc")));
+    }
+
+    #[test]
+    fn serde_backward_compat_defaults_nest_by_wing_size_true_and_preserves_zero() {
+        let legacy_json = r#"{"id":"m1","name":"Legacy","edge_margin":0.0}"#;
+        let parsed: CncProfile = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert!(parsed.nest_by_wing_size);
+        assert_eq!(parsed.edge_margin, 0.0);
+        let cfg = NestingRunConfig::from_profile(&parsed);
+        assert!(cfg.nest_by_wing_size);
+        assert_eq!(cfg.edge_margin, 0.0);
+    }
+
+    #[test]
+    fn settings_atomic_roundtrip_persists_layer_jobs_toggles_and_value_zero() {
+        let mut p = CncProfile::default_composite_cnc();
+        p.id = "custom_cnc_2".into();
+        p.name = "Máy CNC Test Lưu".into();
+        p.tools[0].feed = 8500.0;
+        p.tools[0].speed = 16000.0;
+        p.header_top = "G90 G55\nM05".into();
+        p.skip_outer_cut = true;
+        p.nest_by_wing_size = false;
+        p.edge_margin = 0.0;
+        p.saved_layer_jobs = vec![
+            LayerJobOverride {
+                layer_name: "MN_D6_pocket_D6S6".into(),
+                kind: OpKind::Pocket,
+                tool_number: "T2".into(),
+                depth_mm: 0.0,
+                depth_expr: "0".into(),
+                through: false,
+                passes: 2,
+                passes_expr: "2".into(),
+                feed_override: 0.0,
+                priority: 1,
+                priority_first: true,
+                corner_sweep: true,
+                pocket_offset: 0.0,
+                hole_diameter: None,
+                skip: false,
+            },
+            LayerJobOverride {
+                layer_name: OUTER_CUT_LAYER_KEY.into(),
+                kind: OpKind::OuterCut,
+                tool_number: "T1".into(),
+                depth_mm: 42.0,
+                depth_expr: "pt".into(),
+                through: true,
+                passes: 1,
+                passes_expr: "1".into(),
+                feed_override: 10000.0,
+                priority: 9,
+                priority_first: false,
+                corner_sweep: false,
+                pocket_offset: 0.0,
+                hole_diameter: None,
+                skip: true,
+            },
+        ];
+
+        let mut lbl = LabelSettingsStore::default_presets();
+        lbl.active_template_id = "label_preset_100x100".into();
+        lbl.templates[1].border_offset = 0.0;
+        lbl.templates[1]
+            .field_mut("lock_type")
+            .expect("lock_type")
+            .visible = false;
+        lbl.templates[1]
+            .field_mut("door_code")
+            .expect("door_code")
+            .text = "W1-100-9002200".into();
+        p.label_settings = Some(lbl.clone());
+
+        let file = MnDoorSettingsFile {
+            schema_version: 1,
+            active_profile_id: "custom_cnc_2".into(),
+            cnc_profiles: vec![CncProfile::default_composite_cnc(), p],
+            label_settings: lbl,
+        };
+
+        let tmp_path = std::env::temp_dir().join(format!(
+            "mn_door_settings_roundtrip_{}.json",
+            std::process::id()
+        ));
+        save_mn_door_settings_atomic_to(&tmp_path, &file).expect("save atomic");
+        let (loaded, active_idx) =
+            load_mn_door_settings_from(&tmp_path).expect("reload settings");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert_eq!(active_idx, 1);
+        assert_eq!(loaded.active_profile_id, "custom_cnc_2");
+        let lp = &loaded.cnc_profiles[1];
+        assert_eq!(lp.name, "Máy CNC Test Lưu");
+        assert_eq!(lp.tools[0].feed, 8500.0);
+        assert_eq!(lp.tools[0].speed, 16000.0);
+        assert_eq!(lp.header_top, "G90 G55\nM05");
+        assert!(lp.skip_outer_cut);
+        assert!(!lp.nest_by_wing_size);
+        assert_eq!(lp.edge_margin, 0.0);
+        assert_eq!(lp.saved_layer_jobs.len(), 2);
+        assert_eq!(lp.saved_layer_jobs[0].tool_number, "T2");
+        assert_eq!(lp.saved_layer_jobs[0].depth_mm, 0.0);
+        assert_eq!(lp.saved_layer_jobs[0].feed_override, 0.0);
+        assert_eq!(lp.saved_layer_jobs[0].pocket_offset, 0.0);
+        assert!(lp.saved_layer_jobs[0].priority_first);
+        assert!(lp.saved_layer_jobs[0].corner_sweep);
+        assert!(lp.saved_layer_jobs[1].skip);
+        assert_eq!(loaded.label_settings.active_template_id, "label_preset_100x100");
+        assert_eq!(loaded.label_settings.templates[1].border_offset, 0.0);
+        assert!(
+            !loaded.label_settings.templates[1]
+                .field("lock_type")
+                .expect("lock_type")
+                .visible
+        );
+        assert_eq!(
+            loaded.label_settings.templates[1]
+                .field("door_code")
+                .expect("door_code")
+                .text,
+            "W1-100-9002200"
+        );
     }
 }
