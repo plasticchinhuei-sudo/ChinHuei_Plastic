@@ -68,7 +68,9 @@ $rustDir = Join-Path $root 'rust'
 $rustTarget = Join-Path $rustDir 'target'
 $instDir = Join-Path $rustDir 'installer'
 $instTarget = Join-Path $instDir 'target'
-foreach ($pair in @(@($rustDir, $rustTarget), @($instDir, $instTarget))) {
+$pubDir = Join-Path $rustDir 'release-publisher'
+$pubTarget = Join-Path $pubDir 'target'
+foreach ($pair in @(@($rustDir, $rustTarget), @($instDir, $instTarget), @($pubDir, $pubTarget))) {
     $curDir = $pair[0]
     $curTarget = $pair[1]
     if (Test-Path $curTarget) {

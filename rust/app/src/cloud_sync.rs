@@ -124,10 +124,15 @@ pub struct CloudSyncState {
     pub update_status: UpdateStatus,
     pub busy_license: bool,
     pub modal_open: bool,
+    pub update_prompt_open: bool,
+    pub dismissed_update_version: Option<String>,
+    /// Value = 0 rule: 0 = Tắt hoàn toàn kiểm tra bản cập nhật định kỳ.
+    pub update_check_interval_secs: u64,
     pub status_note: String,
     pub status_is_err: bool,
     pub pending_restart: bool,
     last_auto_verify: Instant,
+    last_update_check: Instant,
     tx: Sender<CloudEvent>,
     rx: Receiver<CloudEvent>,
 }
@@ -181,10 +186,14 @@ impl CloudSyncState {
             update_status: UpdateStatus::Idle,
             busy_license: false,
             modal_open: false,
+            update_prompt_open: false,
+            dismissed_update_version: None,
+            update_check_interval_secs: 1800,
             status_note,
             status_is_err: false,
             pending_restart: false,
             last_auto_verify: Instant::now(),
+            last_update_check: Instant::now(),
             tx,
             rx,
         };
@@ -309,6 +318,53 @@ impl CloudSyncState {
             || matches!(c.role.as_deref(), Some("super_admin"))
     }
 
+    pub fn is_periodic_update_check_due(&self, now: Instant) -> bool {
+        if self.update_check_interval_secs == 0 || !self.is_unlocked() {
+            return false;
+        }
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Applying
+        ) {
+            return false;
+        }
+        now.saturating_duration_since(self.last_update_check)
+            >= Duration::from_secs(self.update_check_interval_secs)
+    }
+
+    pub fn should_show_update_prompt(&self) -> bool {
+        if !self.is_unlocked() {
+            return false;
+        }
+        match &self.update_status {
+            UpdateStatus::Available(info) => {
+                info.is_mandatory
+                    || (self.update_prompt_open
+                        && self.dismissed_update_version.as_deref() != Some(info.version.as_str()))
+            }
+            UpdateStatus::Downloading | UpdateStatus::Applying | UpdateStatus::Error(_) => {
+                self.update_prompt_open
+            }
+            _ => false,
+        }
+    }
+
+    pub fn dismiss_update_prompt(&mut self) {
+        match &self.update_status {
+            UpdateStatus::Available(info) => {
+                if info.is_mandatory {
+                    return;
+                }
+                self.dismissed_update_version = Some(info.version.clone());
+                self.update_prompt_open = false;
+            }
+            UpdateStatus::Error(_) => {
+                self.update_prompt_open = false;
+            }
+            _ => {}
+        }
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context) {
         if self.is_unlocked()
             && !self.busy_license
@@ -317,6 +373,9 @@ impl CloudSyncState {
         {
             self.last_auto_verify = Instant::now();
             self.start_verify(ctx);
+        }
+        if self.is_periodic_update_check_due(Instant::now()) {
+            self.start_check_update(ctx);
         }
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
@@ -414,9 +473,16 @@ impl CloudSyncState {
                 }
                 CloudEvent::UpdateChecked(res) => match res {
                     Ok(Some(info)) => {
+                        let should_prompt = info.is_mandatory
+                            || self.dismissed_update_version.as_deref()
+                                != Some(info.version.as_str());
+                        if should_prompt {
+                            self.update_prompt_open = true;
+                        }
                         self.update_status = UpdateStatus::Available(info);
                     }
                     Ok(None) => {
+                        self.update_prompt_open = false;
                         self.update_status = UpdateStatus::UpToDate;
                     }
                     Err(e) => {
@@ -545,6 +611,7 @@ impl CloudSyncState {
     }
 
     pub fn start_check_update(&mut self, ctx: &egui::Context) {
+        self.last_update_check = Instant::now();
         self.update_status = UpdateStatus::Checking;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -557,6 +624,7 @@ impl CloudSyncState {
     }
 
     pub fn start_download_and_apply_update(&mut self, ctx: &egui::Context, info: UpdateInfo) {
+        self.update_prompt_open = true;
         self.update_status = UpdateStatus::Downloading;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -1232,7 +1300,16 @@ fn check_latest_update(api_base: &str) -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
+fn validate_sha256_hex(raw: &str) -> Result<String, String> {
+    let expected = raw.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Thiếu hoặc sai định dạng mã băm SHA-256 từ máy chủ.".into());
+    }
+    Ok(expected)
+}
+
 fn download_and_launch_updater(info: &UpdateInfo) -> Result<(), String> {
+    let expected_sha = validate_sha256_hex(&info.sha256)?;
     let cur_exe =
         std::env::current_exe().map_err(|e| format!("Không xác định được file đang chạy: {e}"))?;
     let temp_dir = std::env::temp_dir();
@@ -1249,11 +1326,10 @@ fn download_and_launch_updater(info: &UpdateInfo) -> Result<(), String> {
     download_to_file(&info.download_url, &dl_path)?;
 
     let actual_sha = sha256_file_hex(&dl_path)?;
-    if !info.sha256.is_empty() && actual_sha != info.sha256.to_ascii_lowercase() {
+    if actual_sha != expected_sha {
         let _ = fs::remove_file(&dl_path);
         return Err(format!(
-            "SHA-256 không khớp (tải về {actual_sha}, mong đợi {})",
-            info.sha256
+            "SHA-256 không khớp (tải về {actual_sha}, mong đợi {expected_sha})"
         ));
     }
 
@@ -1264,14 +1340,16 @@ fn download_and_launch_updater(info: &UpdateInfo) -> Result<(), String> {
         let cur_s = cur_exe.to_string_lossy();
         let cmd_body = format!(
             "@echo off\r\n\
+             chcp 65001 >nul\r\n\
              setlocal\r\n\
              ping -n 2 127.0.0.1 >nul\r\n\
-             for /L %%i in (1,1,10) do (\r\n\
+             for /L %%i in (1,1,20) do (\r\n\
                copy /Y \"{dl_s}\" \"{cur_s}\" >nul 2>&1 && goto :launched\r\n\
                ping -n 2 127.0.0.1 >nul\r\n\
              )\r\n\
              goto :cleanup\r\n\
              :launched\r\n\
+             reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ChinHuei_Door_Studio\" >nul 2>&1 && reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ChinHuei_Door_Studio\" /v DisplayVersion /t REG_SZ /d \"{safe_ver}\" /f >nul 2>&1\r\n\
              start \"\" \"{cur_s}\"\r\n\
              :cleanup\r\n\
              del /F /Q \"{dl_s}\" >nul 2>&1\r\n\
@@ -1900,6 +1978,213 @@ pub fn draw_license_update_modal(
     }
 }
 
+pub fn draw_auto_update_prompt_modal(
+    ctx: &egui::Context,
+    cloud: &mut CloudSyncState,
+    logo_tex: Option<&egui::TextureHandle>,
+) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("chinhuei_auto_update_backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(15, 23, 42, 165));
+        });
+
+    let card_w = (screen.width() - 48.0).clamp(380.0, 500.0);
+    egui::Area::new(egui::Id::unique("chinhuei_auto_update_card"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(COLOR_PANEL)
+                .stroke(Stroke::new(1.5, COLOR_BRAND_RED))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 70),
+                })
+                .inner_margin(Margin::same(0))
+                .show(ui, |ui| {
+                    ui.set_width(card_w);
+                    draw_brand_header_strip(ui, logo_tex, "CẬP NHẬT PHIÊN BẢN MỚI");
+
+                    egui::Frame::new()
+                        .fill(COLOR_PANEL)
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            match cloud.update_status.clone() {
+                                UpdateStatus::Available(info) => {
+                                    let mb = info.file_size as f64 / (1024.0 * 1024.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            brand_text("PHÁT HIỆN PHIÊN BẢN MỚI", 14.0)
+                                                .color(COLOR_INK),
+                                        );
+                                        if info.is_mandatory {
+                                            egui::Frame::new()
+                                                .fill(COLOR_BRAND_RED)
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(Margin::symmetric(6, 2))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        bold_text("BẮT BUỘC", 10.0)
+                                                            .color(Color32::WHITE),
+                                                    );
+                                                });
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                    egui::Frame::new()
+                                        .fill(COLOR_PANEL_SUB)
+                                        .stroke(Stroke::new(1.0, COLOR_LINE))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                bold_text(
+                                                    format!(
+                                                        "v{APP_VERSION}  ->  v{}  ({mb:.2} MB)",
+                                                        info.version
+                                                    ),
+                                                    13.0,
+                                                )
+                                                .color(COLOR_PRIMARY_DARK),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Dữ liệu, tài khoản và cài đặt máy được giữ nguyên 100%.",
+                                                )
+                                                .size(11.5)
+                                                .color(COLOR_MUTED),
+                                            );
+                                        });
+
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        bold_text("Nội dung cập nhật:", 12.0).color(COLOR_INK),
+                                    );
+                                    let notes_text = if info.release_notes.trim().is_empty() {
+                                        "Cải thiện hiệu năng, bảo mật và sửa lỗi."
+                                    } else {
+                                        info.release_notes.trim()
+                                    };
+                                    egui::Frame::new()
+                                        .fill(COLOR_PANEL_SUB)
+                                        .stroke(Stroke::new(1.0, COLOR_LINE))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            egui::ScrollArea::vertical()
+                                                .max_height(110.0)
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(notes_text)
+                                                            .size(12.0)
+                                                            .color(COLOR_INK),
+                                                    );
+                                                });
+                                        });
+
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        let cta = egui::Button::new(
+                                            brand_text("XÁC NHẬN TẢI & CẬP NHẬT NGAY", 12.0)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(COLOR_BRAND_RED)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .min_size(Vec2::new(235.0, 34.0));
+                                        if ui.add(cta).clicked() {
+                                            cloud.start_download_and_apply_update(ctx, info.clone());
+                                        }
+                                        if !info.is_mandatory {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(mn_secondary_button("Để sau", 12.0))
+                                                        .clicked()
+                                                    {
+                                                        cloud.dismiss_update_prompt();
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+                                UpdateStatus::Downloading => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            bold_text(
+                                                "Đang tải bản cập nhật từ máy chủ và xác minh SHA-256...",
+                                                12.5,
+                                            )
+                                            .color(COLOR_PRIMARY_DARK),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("Vui lòng không tắt nguồn hoặc ngắt mạng.")
+                                            .size(11.5)
+                                            .color(COLOR_MUTED),
+                                    );
+                                }
+                                UpdateStatus::Applying => {
+                                    ui.label(
+                                        bold_text(
+                                            "Xác minh SHA-256 thành công — đang khởi động lại để cập nhật...",
+                                            12.5,
+                                        )
+                                        .color(COLOR_GOOD),
+                                    );
+                                }
+                                UpdateStatus::Error(err) => {
+                                    ui.label(
+                                        bold_text("Cập nhật chưa thành công:", 12.5)
+                                            .color(COLOR_DANGER),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(err).size(12.0).color(COLOR_DANGER),
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(mn_secondary_button("Thử kiểm tra lại", 12.0))
+                                            .clicked()
+                                        {
+                                            cloud.start_check_update(ctx);
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(mn_secondary_button("Đóng", 12.0))
+                                                    .clicked()
+                                                {
+                                                    cloud.dismiss_update_prompt();
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                                _ => {}
+                            }
+                        });
+                });
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2079,10 +2364,14 @@ mod tests {
             update_status: UpdateStatus::Idle,
             busy_license: false,
             modal_open: false,
+            update_prompt_open: false,
+            dismissed_update_version: None,
+            update_check_interval_secs: 1800,
             status_note: String::new(),
             status_is_err: false,
             pending_restart: false,
             last_auto_verify: Instant::now(),
+            last_update_check: Instant::now(),
             tx,
             rx,
         }
@@ -2123,5 +2412,70 @@ mod tests {
         let super_admin = make_test_cloud_state("super_admin", &["app.use"], &["*"]);
         assert!(super_admin.can_create_orders());
         assert!(super_admin.can_open_admin());
+    }
+
+    #[test]
+    fn periodic_update_check_value_zero_disables_polling() {
+        let mut st = make_test_cloud_state("viewer", &["app.use"], &[]);
+        st.update_check_interval_secs = 0;
+        let future = Instant::now() + Duration::from_secs(99_999);
+        assert!(!st.is_periodic_update_check_due(future));
+
+        st.update_check_interval_secs = 60;
+        assert!(!st.is_periodic_update_check_due(Instant::now()));
+        assert!(st.is_periodic_update_check_due(Instant::now() + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn update_prompt_dismiss_and_mandatory_behavior() {
+        let mut st = make_test_cloud_state("viewer", &["app.use"], &[]);
+        let opt_info = UpdateInfo {
+            version: "0.0.0.2".into(),
+            sha256: "a".repeat(64),
+            file_size: 8_000_000,
+            is_mandatory: false,
+            release_notes: "Fix".into(),
+            download_url: "https://example.invalid/exe".into(),
+        };
+        st.update_status = UpdateStatus::Available(opt_info);
+        st.update_prompt_open = true;
+        assert!(st.should_show_update_prompt());
+        st.dismiss_update_prompt();
+        assert!(!st.should_show_update_prompt());
+
+        // Newer version must show popup again
+        let newer = UpdateInfo {
+            version: "0.0.0.3".into(),
+            sha256: "b".repeat(64),
+            file_size: 8_000_000,
+            is_mandatory: false,
+            release_notes: "Newer".into(),
+            download_url: "https://example.invalid/exe3".into(),
+        };
+        st.update_status = UpdateStatus::Available(newer);
+        st.update_prompt_open = true;
+        assert!(st.should_show_update_prompt());
+
+        // Mandatory version cannot be dismissed
+        let mand = UpdateInfo {
+            version: "0.0.0.4".into(),
+            sha256: "c".repeat(64),
+            file_size: 8_000_000,
+            is_mandatory: true,
+            release_notes: "Security".into(),
+            download_url: "https://example.invalid/exe4".into(),
+        };
+        st.update_status = UpdateStatus::Available(mand);
+        st.dismiss_update_prompt();
+        assert!(st.should_show_update_prompt());
+    }
+
+    #[test]
+    fn updater_rejects_empty_or_invalid_sha256() {
+        assert!(validate_sha256_hex("").is_err());
+        assert!(validate_sha256_hex("abc").is_err());
+        assert!(validate_sha256_hex(&"z".repeat(64)).is_err());
+        let ok = "a".repeat(64);
+        assert_eq!(validate_sha256_hex(&ok.to_uppercase()).unwrap(), ok);
     }
 }

@@ -23,7 +23,8 @@ mod top_tabs;
 mod ui_layout;
 
 use crate::cloud_sync::{
-    CloudSyncState, draw_license_gate_overlay, draw_license_update_modal, draw_status_bar_badges,
+    CloudSyncState, draw_auto_update_prompt_modal, draw_license_gate_overlay,
+    draw_license_update_modal, draw_status_bar_badges,
 };
 
 #[cfg(feature = "mn-sql")]
@@ -583,6 +584,8 @@ impl eframe::App for MnDoorApp {
 
         if !self.cloud.is_unlocked() {
             draw_license_gate_overlay(&ctx, &mut self.cloud, self.logo_tex.as_ref());
+        } else if self.cloud.should_show_update_prompt() {
+            draw_auto_update_prompt_modal(&ctx, &mut self.cloud, self.logo_tex.as_ref());
         } else if self.cloud.modal_open {
             draw_license_update_modal(&ctx, &mut self.cloud, self.logo_tex.as_ref());
         }
